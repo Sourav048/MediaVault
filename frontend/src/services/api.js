@@ -1,6 +1,6 @@
 import axios from "axios";
 
-const api = axios.create({ baseURL: "/api" });
+const api = axios.create({ baseURL: `${import.meta.env.VITE_API_URL}/api`, });
 const cloudApi = axios.create({ baseURL: import.meta.env.VITE_CLOUD_API_URL || "" });
 const isCloudId = (id) => String(id).startsWith("cloud:");
 const rawId = (id) => isCloudId(id) ? String(id).slice(6) : id;

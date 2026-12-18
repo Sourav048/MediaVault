@@ -27,7 +27,7 @@ export default defineConfig({
   },
 
   build: {
-    outDir: isStaticBuild ? "dist" : backendStaticDirectory,
-    emptyOutDir: true,
-  },
+  outDir: "dist",
+  emptyOutDir: true,
+},
 });
