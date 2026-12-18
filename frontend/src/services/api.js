@@ -1,0 +1,41 @@
+import axios from "axios";
+
+const api = axios.create({ baseURL: "/api" });
+const cloudApi = axios.create({ baseURL: import.meta.env.VITE_CLOUD_API_URL || "" });
+const isCloudId = (id) => String(id).startsWith("cloud:");
+const rawId = (id) => isCloudId(id) ? String(id).slice(6) : id;
+
+const getAdminConfig = () => {
+  const key = sessionStorage.getItem("mediavault_admin_key");
+  if (!key) throw new Error("Owner access required.");
+  return { headers: { "X-MediaVault-Admin-Key": key } };
+};
+
+export const getAllVideos = async () => {
+  const [localResult, cloudResult] = await Promise.allSettled([
+    api.get("/videos"),
+    import.meta.env.VITE_CLOUD_API_URL ? cloudApi.get("/api/videos") : Promise.resolve({ data: [] }),
+  ]);
+  const local = localResult.status === "fulfilled" ? localResult.value.data.map(v => ({ ...v, storageType: "LOCAL" })) : [];
+  const cloud = cloudResult.status === "fulfilled" ? cloudResult.value.data : [];
+  if (localResult.status === "rejected" && cloudResult.status === "rejected") throw localResult.reason;
+  return [...cloud, ...local].sort((a,b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0));
+};
+
+export const deleteVideo = async (id) => {
+  if (isCloudId(id)) await cloudApi.delete(`/api/videos/${rawId(id)}`, getAdminConfig());
+  else await api.delete(`/videos/${id}`, getAdminConfig());
+};
+export const getAllFolders = async () => (await api.get("/folders", getAdminConfig())).data;
+export const registerFolder = async (path) => (await api.post("/folders", { path }, getAdminConfig())).data;
+export const scanVideos = async () => (await api.post("/videos/scan", {}, getAdminConfig())).data;
+export const getPlaybackInfo = async (id) => {
+  if (isCloudId(id)) return (await cloudApi.get(`/api/videos/${rawId(id)}/playback`)).data;
+  return (await api.get(`/videos/${id}/playback`)).data;
+};
+export const startHlsPlayback = async (id) => {
+  if (isCloudId(id)) throw new Error("Cloud HLS transcoding is not enabled yet. This cloud file must use a browser-compatible video codec.");
+  return (await api.post(`/videos/${id}/hls`)).data;
+};
+export const deleteHlsSession = async (sessionId) => { if (sessionId) await api.delete(`/hls/${sessionId}`); };
+export default api;

@@ -1,0 +1,27 @@
+{"properties": [
+  {
+    "name": "mediavault.allowed-root",
+    "type": "java.lang.String",
+    "description": "A description for 'mediavault.allowed-root'"
+  },
+  {
+    "name": "mediavault.ffmpeg-path",
+    "type": "java.lang.String",
+    "description": "A description for 'mediavault.ffmpeg-path'"
+  },
+  {
+    "name": "mediavault.ffprobe-path",
+    "type": "java.lang.String",
+    "description": "A description for 'mediavault.ffprobe-path'"
+  },
+  {
+    "name": "mediavault.thumbnail-dir",
+    "type": "java.lang.String",
+    "description": "A description for 'mediavault.thumbnail-dir'"
+  },
+  {
+    "name": "mediavault.admin-key",
+    "type": "java.lang.String",
+    "description": "A description for 'mediavault.admin-key'"
+  }
+]}

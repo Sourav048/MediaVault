@@ -1,0 +1,23 @@
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+application-local.properties
+
+# Java / Maven
+**/target/
+*.jar
+*.war
+hs_err_pid*.log
+
+# Node
+**/node_modules/
+**/dist/
+
+# Local backups
+*.backup
+*.bak
+
+# IDE
+.idea/
+.vscode/
