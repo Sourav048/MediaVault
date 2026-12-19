@@ -37,17 +37,108 @@ function formatBytes(bytes) {
   return `${value.toFixed(unit >= 2 ? 2 : 0)} ${units[unit]}`;
 }
 
-function getResolutionLabel(width, height) {
-  if (!width || !height) return "Auto";
+const STANDARD_TIERS = [2160, 1440, 1080, 720, 480, 360, 240, 144];
+
+function formatTierLabel(tierHeight) {
+  if (!tierHeight) return "Auto";
+  return tierHeight >= 2160 ? "4K" : `${tierHeight}p`;
+}
+
+function getTierHeight(width, height) {
+  if (!width || !height) return 0;
   const longSide = Math.max(width, height);
   const shortSide = Math.min(width, height);
-  if (longSide >= 3800 || shortSide >= 2160) return "4K";
-  if (longSide >= 2500 || shortSide >= 1440) return "1440p";
-  if (longSide >= 1900 || shortSide >= 1080) return "1080p";
-  if (longSide >= 1260 || shortSide >= 720) return "720p";
-  if (longSide >= 840 || shortSide >= 480) return "480p";
-  if (longSide >= 620 || shortSide >= 360) return "360p";
-  return `${shortSide}p`;
+  if (longSide >= 3800 || shortSide >= 2160) return 2160;
+  if (longSide >= 2500 || shortSide >= 1440) return 1440;
+  if (longSide >= 1900 || shortSide >= 1080) return 1080;
+  if (longSide >= 1260 || shortSide >= 720) return 720;
+  if (longSide >= 840 || shortSide >= 480) return 480;
+  if (longSide >= 620 || shortSide >= 360) return 360;
+  if (longSide >= 400 || shortSide >= 240) return 240;
+  return 144;
+}
+
+function getResolutionLabel(width, height) {
+  const tier = getTierHeight(width, height);
+  return tier ? formatTierLabel(tier) : "Auto";
+}
+
+function buildTierLadder(sourceTierHeight) {
+  if (!sourceTierHeight) return [];
+  return [sourceTierHeight, ...STANDARD_TIERS.filter((t) => t < sourceTierHeight)];
+}
+
+function pickInitialAutoTier(ladder) {
+  if (!Array.isArray(ladder) || ladder.length === 0) return 0;
+  const highest = ladder[0];
+  const conn = typeof navigator !== "undefined" ? navigator.connection || navigator.mozConnection || navigator.webkitConnection : null;
+  if (!conn) return highest;
+  const downlink = Number(conn.downlink || 0);
+  const eff = conn.effectiveType || "";
+  let cap = highest;
+  if (eff === "slow-2g" || eff === "2g" || (downlink > 0 && downlink < 0.7)) {
+    cap = 240;
+  } else if (eff === "3g" || (downlink > 0 && downlink < 1.8)) {
+    cap = 360;
+  }
+  if (cap >= highest) return highest;
+  return ladder.find((t) => t <= cap) || ladder[ladder.length - 1];
+}
+
+function parseVttTimestamp(ts) {
+  const parts = String(ts).trim().split(":");
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + Number(parts[1]);
+  }
+  return 0;
+}
+
+function formatVttTimestamp(sec) {
+  const clamped = Math.max(0, sec);
+  const hours = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  const secs = (clamped % 60).toFixed(3).padStart(6, "0");
+  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${secs}`;
+}
+
+function shiftVttText(rawText, offsetSeconds) {
+  if (!rawText || !offsetSeconds || offsetSeconds <= 0.1) return rawText;
+  const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  const cueRe = /^((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})\s+-->\s+((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})(.*)$/;
+
+  let skipCue = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = line.match(cueRe);
+    if (m) {
+      const start = parseVttTimestamp(m[1]) - offsetSeconds;
+      const end = parseVttTimestamp(m[2]) - offsetSeconds;
+      if (end <= 0) {
+        skipCue = true;
+        if (
+          out.length > 0 &&
+          out[out.length - 1].trim() !== "" &&
+          !out[out.length - 1].startsWith("WEBVTT")
+        ) {
+          out.pop();
+        }
+        continue;
+      }
+      skipCue = false;
+      out.push(`${formatVttTimestamp(Math.max(0, start))} --> ${formatVttTimestamp(end)}${m[3] || ""}`);
+      continue;
+    }
+    if (skipCue) {
+      if (line.trim() === "") skipCue = false;
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
 }
 
 function formatLanguageName(code) {
@@ -234,6 +325,25 @@ function VideoPlayer({ videos = [], isOwner = false }) {
   const volumeRef = useRef(1);
   const mutedRef = useRef(false);
   const lastActiveSubtitleRef = useRef("");
+  const speedRef = useRef(1);
+  const sourceSizeRef = useRef({ width: 0, height: 0 });
+  const fullDurationRef = useRef(0);
+  const qualitySelectionRef = useRef("auto");
+  const activeTierHeightRef = useRef(0);
+  const hlsStartOffsetRef = useRef(0);
+  const rawBufferedEndRef = useRef(0);
+  const realCurrentTimeRef = useRef(0);
+  const activeHlsSessionRef = useRef({ id: null, isCloud: false });
+  const switchTokenRef = useRef(0);
+  const playbackInfoRef = useRef(null);
+  const activeAudioRef = useRef("default");
+  const cloudAudioTracksRef = useRef([]);
+  const stallTimestampsRef = useRef([]);
+  const stallTimerRef = useRef(null);
+  const smoothSinceRef = useRef(0);
+  const lastQualitySwitchAtRef = useRef(0);
+  const switchingQualityRef = useRef(false);
+  const switchStreamRef = useRef(null);
 
   const [status, setStatus] = useState("Loading video...");
   const [error, setError] = useState("");
@@ -243,6 +353,8 @@ function VideoPlayer({ videos = [], isOwner = false }) {
   const [buffering, setBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [fullDuration, setFullDuration] = useState(0);
+  const [hlsStartOffset, setHlsStartOffset] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
@@ -264,9 +376,12 @@ function VideoPlayer({ videos = [], isOwner = false }) {
   const [resumedFrom, setResumedFrom] = useState(0);
 
   // Resolution / Quality state
+  const [sourceSize, setSourceSize] = useState({ width: 0, height: 0 });
   const [nativeSize, setNativeSize] = useState({ width: 0, height: 0 });
   const [hlsLevels, setHlsLevels] = useState([]);
   const [selectedLevel, setSelectedLevel] = useState(-1); // -1 = Auto
+  const [qualitySelection, setQualitySelection] = useState("auto"); // "auto" or tier height (e.g. 1080, 720, ..., 144)
+  const [activeTierHeight, setActiveTierHeight] = useState(0);
 
   // Sleep timer state
   const [sleepOption, setSleepOption] = useState("off");
@@ -335,30 +450,47 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     }
   }, [controlsLocked, resetHideTimer, scheduleHide]);
 
-  const seek = useCallback(
-    (amount) => {
-      if (controlsLocked) return;
-      const video = videoRef.current;
-      if (!video) return;
-
-      video.currentTime = Math.max(
-        0,
-        Math.min(video.duration || 0, video.currentTime + amount)
-      );
-      showToast(amount > 0 ? `+${amount}s` : `${amount}s`);
-      resetHideTimer();
-    },
-    [controlsLocked, resetHideTimer, showToast]
-  );
-
   const seekTo = useCallback(
     (targetTime) => {
       const video = videoRef.current;
       if (!video) return;
-      video.currentTime = Math.max(0, Math.min(video.duration || 0, targetTime));
+      const totalDur = fullDurationRef.current || video.duration || 0;
+      const clamped = Math.max(
+        0,
+        totalDur > 0 ? Math.min(totalDur, targetTime) : Math.max(0, targetTime)
+      );
+
+      if (isCloudId(id) && activeHlsSessionRef.current.id) {
+        const offset = hlsStartOffsetRef.current;
+        const maxReachable = offset + rawBufferedEndRef.current + 1.5;
+        if (clamped >= offset && clamped <= maxReachable) {
+          video.currentTime = Math.max(0, clamped - offset);
+        } else if (switchStreamRef.current) {
+          realCurrentTimeRef.current = clamped;
+          setCurrentTime(clamped);
+          switchStreamRef.current({
+            targetTier: activeTierHeightRef.current,
+            startTime: clamped,
+            autoPlay: true,
+          });
+        }
+      } else {
+        video.currentTime = Math.max(0, Math.min(video.duration || clamped, clamped));
+      }
       resetHideTimer();
     },
-    [resetHideTimer]
+    [id, resetHideTimer]
+  );
+
+  const seek = useCallback(
+    (amount) => {
+      if (controlsLocked) return;
+      if (!videoRef.current) return;
+
+      seekTo(realCurrentTimeRef.current + amount);
+      showToast(amount > 0 ? `+${amount}s` : `${amount}s`);
+    },
+    [controlsLocked, seekTo, showToast]
   );
 
   const changeVolume = useCallback((value) => {
@@ -401,6 +533,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
   const changeSpeed = useCallback(
     (value) => {
       const nextSpeed = Number(value);
+      speedRef.current = nextSpeed;
       if (videoRef.current) {
         videoRef.current.playbackRate = nextSpeed;
       }
@@ -425,6 +558,46 @@ function VideoPlayer({ videos = [], isOwner = false }) {
       resetHideTimer();
     },
     [hlsLevels, resetHideTimer, showToast]
+  );
+
+  const selectQualityOption = useCallback(
+    (choice) => {
+      qualitySelectionRef.current = choice;
+      setQualitySelection(choice);
+      stallTimestampsRef.current = [];
+      clearTimeout(stallTimerRef.current);
+      smoothSinceRef.current = Date.now();
+
+      const detectedSourceTier =
+        getTierHeight(sourceSizeRef.current.width, sourceSizeRef.current.height) ||
+        activeTierHeightRef.current ||
+        1080;
+      const ladder = buildTierLadder(detectedSourceTier);
+
+      if (choice === "auto") {
+        const target = pickInitialAutoTier(ladder);
+        showToast("Quality: Auto");
+        if (target && target !== activeTierHeightRef.current && switchStreamRef.current) {
+          switchStreamRef.current({
+            targetTier: target,
+            startTime: realCurrentTimeRef.current,
+            autoPlay: !videoRef.current?.paused || buffering,
+          });
+        }
+      } else {
+        const targetTier = Number(choice);
+        showToast(`Quality: ${formatTierLabel(targetTier)}`);
+        if (targetTier !== activeTierHeightRef.current && switchStreamRef.current) {
+          switchStreamRef.current({
+            targetTier,
+            startTime: realCurrentTimeRef.current,
+            autoPlay: true,
+          });
+        }
+      }
+      resetHideTimer();
+    },
+    [buffering, resetHideTimer, showToast]
   );
 
   const cycleFitMode = useCallback(() => {
@@ -626,17 +799,18 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     }, 220);
   };
 
-  const fetchVttBlobUrl = useCallback(async (rawUrl) => {
+  const fetchVttSubData = useCallback(async (rawUrl, offsetSeconds = 0) => {
     try {
       const res = await fetch(resolveCloudUrl(rawUrl));
-      if (!res.ok) return "";
-      const text = await res.text();
-      const blob = new Blob([text], { type: "text/vtt" });
+      if (!res.ok) return null;
+      const rawText = await res.text();
+      const shifted = shiftVttText(rawText, offsetSeconds);
+      const blob = new Blob([shifted], { type: "text/vtt" });
       const blobUrl = URL.createObjectURL(blob);
       subtitleBlobUrlsRef.current.push(blobUrl);
-      return blobUrl;
+      return { rawText, blobUrl };
     } catch {
-      return "";
+      return null;
     }
   }, []);
 
@@ -754,6 +928,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
 
       if (option.type === "hls" && hlsRef.current) {
         hlsRef.current.audioTrack = option.index;
+        activeAudioRef.current = option.key;
         setActiveAudio(option.key);
         showToast(`Audio: ${option.label}`);
         resetHideTimer();
@@ -764,6 +939,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
         for (let i = 0; i < video.audioTracks.length; i++) {
           video.audioTracks[i].enabled = i === option.index;
         }
+        activeAudioRef.current = option.key;
         setActiveAudio(option.key);
         showToast(`Audio: ${option.label}`);
         resetHideTimer();
@@ -771,6 +947,21 @@ function VideoPlayer({ videos = [], isOwner = false }) {
       }
 
       if (option.type === "cloud") {
+        activeAudioRef.current = option.key;
+        setActiveAudio(option.key);
+
+        if (activeHlsSessionRef.current.id && switchStreamRef.current) {
+          showToast(`Switching audio: ${option.label}...`);
+          switchStreamRef.current({
+            targetTier: activeTierHeightRef.current,
+            startTime: realCurrentTimeRef.current,
+            audioStreamOverride: option.streamIndex,
+            autoPlay: !video?.paused || buffering,
+          });
+          resetHideTimer();
+          return;
+        }
+
         if (option.isDefault) {
           usingAltAudioRef.current = false;
           setAltAudioSrc("");
@@ -784,7 +975,6 @@ function VideoPlayer({ videos = [], isOwner = false }) {
             video.muted = mutedRef.current;
             video.volume = volumeRef.current;
           }
-          setActiveAudio(option.key);
           showToast(`Audio: ${option.label}`);
         } else {
           usingAltAudioRef.current = true;
@@ -792,14 +982,13 @@ function VideoPlayer({ videos = [], isOwner = false }) {
           if (video) {
             video.muted = true;
           }
-          setActiveAudio(option.key);
           setAltAudioSrc(resolveCloudUrl(option.url));
           showToast(`Loading audio: ${option.label}...`);
         }
         resetHideTimer();
       }
     },
-    [resetHideTimer, showToast]
+    [buffering, resetHideTimer, showToast]
   );
 
   const selectSubtitleOption = useCallback(
@@ -847,11 +1036,11 @@ function VideoPlayer({ videos = [], isOwner = false }) {
       setSubUploading(true);
       try {
         const created = await uploadVideoSubtitle(id, file);
-        const blobUrl = await fetchVttBlobUrl(created.url);
-        if (!blobUrl) {
+        const subData = await fetchVttSubData(created.url, hlsStartOffsetRef.current);
+        if (!subData) {
           throw new Error("Could not load uploaded subtitle.");
         }
-        setCloudSubtitles((prev) => [...prev, { ...created, blobUrl }]);
+        setCloudSubtitles((prev) => [...prev, { ...created, ...subData }]);
         setActiveSubtitle(created.id);
         lastActiveSubtitleRef.current = created.id;
         showToast(`Added subtitle: ${created.label}`);
@@ -865,7 +1054,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
         setSubUploading(false);
       }
     },
-    [fetchVttBlobUrl, id, showToast]
+    [fetchVttSubData, id, showToast]
   );
 
   const handleDeleteSubtitle = useCallback(
@@ -1007,7 +1196,22 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     return () => clearInterval(interval);
   }, [sleepRemainingSec, showToast]);
 
-  // Video DOM event bindings + auto-resume save/restore
+  // Rebuild shifted VTT blob URLs whenever cloud HLS offset changes
+  useEffect(() => {
+    setCloudSubtitles((prev) => {
+      if (prev.length === 0) return prev;
+      return prev.map((sub) => {
+        if (!sub.rawText) return sub;
+        const shifted = shiftVttText(sub.rawText, hlsStartOffset);
+        const blob = new Blob([shifted], { type: "text/vtt" });
+        const blobUrl = URL.createObjectURL(blob);
+        subtitleBlobUrlsRef.current.push(blobUrl);
+        return { ...sub, blobUrl };
+      });
+    });
+  }, [hlsStartOffset]);
+
+  // Video DOM event bindings + auto-resume save/restore + Auto ABR stall/recovery monitor
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -1015,20 +1219,71 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     resumeAppliedRef.current = false;
     const progressKey = `mediavault_progress_${id}`;
 
+    const attemptAutoDowngrade = () => {
+      if (qualitySelectionRef.current !== "auto") return;
+      if (!isCloudId(id) || switchingQualityRef.current) return;
+      const now = Date.now();
+      if (now - lastQualitySwitchAtRef.current < 8000) return;
+
+      const srcTier = getTierHeight(sourceSizeRef.current.width, sourceSizeRef.current.height);
+      const ladder = buildTierLadder(srcTier);
+      const curIdx = ladder.indexOf(activeTierHeightRef.current);
+      if (curIdx < 0 || curIdx >= ladder.length - 1) return;
+
+      const nextLower = ladder[curIdx + 1];
+      lastQualitySwitchAtRef.current = now;
+      stallTimestampsRef.current = [];
+      smoothSinceRef.current = 0;
+      if (switchStreamRef.current) {
+        showToast(`Auto adjusted to ${formatTierLabel(nextLower)}`);
+        switchStreamRef.current({
+          targetTier: nextLower,
+          startTime: realCurrentTimeRef.current,
+          autoPlay: true,
+        });
+      }
+    };
+
     const updateTime = () => {
-      setCurrentTime(video.currentTime);
-      if (video.duration > 15 && video.currentTime > 3) {
-        if (video.duration - video.currentTime < 8) {
+      const realTime = hlsStartOffsetRef.current + video.currentTime;
+      realCurrentTimeRef.current = realTime;
+      setCurrentTime(realTime);
+
+      const totalDur = fullDurationRef.current || video.duration || 0;
+      if (totalDur > 15 && realTime > 3) {
+        if (totalDur - realTime < 8) {
           localStorage.removeItem(progressKey);
         } else {
-          localStorage.setItem(progressKey, String(Math.floor(video.currentTime)));
+          localStorage.setItem(progressKey, String(Math.floor(realTime)));
         }
       }
     };
 
     const updateMetadata = () => {
-      const dur = video.duration || 0;
-      setDuration(dur);
+      const rawDur = video.duration || 0;
+      const inHlsOffset = Boolean(activeHlsSessionRef.current.id);
+      if (!inHlsOffset) {
+        if (rawDur > 0 && Number.isFinite(rawDur)) {
+          fullDurationRef.current = rawDur;
+          setFullDuration(rawDur);
+          setDuration(rawDur);
+        }
+        if (video.videoWidth > 0 && video.videoHeight > 0 && sourceSizeRef.current.width === 0) {
+          const detected = { width: video.videoWidth, height: video.videoHeight };
+          sourceSizeRef.current = detected;
+          setSourceSize(detected);
+          if (activeTierHeightRef.current === 0) {
+            const tier = getTierHeight(detected.width, detected.height);
+            activeTierHeightRef.current = tier;
+            setActiveTierHeight(tier);
+          }
+        }
+      } else if (fullDurationRef.current > 0) {
+        setDuration(fullDurationRef.current);
+      } else if (rawDur > 0 && Number.isFinite(rawDur)) {
+        setDuration(hlsStartOffsetRef.current + rawDur);
+      }
+
       setNativeSize({
         width: video.videoWidth || 0,
         height: video.videoHeight || 0,
@@ -1052,11 +1307,13 @@ function VideoPlayer({ videos = [], isOwner = false }) {
 
       syncTextTracks();
 
-      if (!resumeAppliedRef.current && dur > 20) {
+      const totalDur = fullDurationRef.current || rawDur || 0;
+      if (!resumeAppliedRef.current && totalDur > 20) {
         resumeAppliedRef.current = true;
         const saved = Number(localStorage.getItem(progressKey) || 0);
-        if (saved > 5 && saved < dur - 8) {
+        if (saved > 5 && saved < totalDur - 8 && !inHlsOffset) {
           video.currentTime = saved;
+          realCurrentTimeRef.current = saved;
           setResumedFrom(saved);
         }
       }
@@ -1064,31 +1321,95 @@ function VideoPlayer({ videos = [], isOwner = false }) {
 
     const updateBuffered = () => {
       if (video.buffered && video.buffered.length > 0) {
-        setBufferedEnd(video.buffered.end(video.buffered.length - 1));
+        const rawEnd = video.buffered.end(video.buffered.length - 1);
+        rawBufferedEndRef.current = rawEnd;
+        setBufferedEnd(hlsStartOffsetRef.current + rawEnd);
       }
     };
 
     const onPlay = () => {
       setPlaying(true);
       setBuffering(false);
+      smoothSinceRef.current = Date.now();
       scheduleHide(true);
+    };
+
+    const onPlaying = () => {
+      setBuffering(false);
+      clearTimeout(stallTimerRef.current);
+      if (!smoothSinceRef.current) {
+        smoothSinceRef.current = Date.now();
+      }
     };
 
     const onPause = () => {
       setPlaying(false);
+      smoothSinceRef.current = 0;
+      clearTimeout(stallTimerRef.current);
       setShowControls(true);
       clearTimeout(hideTimerRef.current);
     };
 
     const onEnded = () => {
+      clearTimeout(stallTimerRef.current);
+      smoothSinceRef.current = 0;
       if (sleepOption === "end") {
         setSleepOption("off");
       }
       localStorage.removeItem(progressKey);
     };
 
-    const onWaiting = () => setBuffering(true);
-    const onCanPlay = () => setBuffering(false);
+    const onWaiting = () => {
+      setBuffering(true);
+      smoothSinceRef.current = 0;
+      if (
+        qualitySelectionRef.current !== "auto" ||
+        !isCloudId(id) ||
+        video.paused ||
+        video.seeking ||
+        switchingQualityRef.current
+      ) {
+        return;
+      }
+
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = setTimeout(() => {
+        if (
+          video.paused ||
+          video.readyState >= 3 ||
+          qualitySelectionRef.current !== "auto" ||
+          switchingQualityRef.current
+        ) {
+          return;
+        }
+        const now = Date.now();
+        const recent = stallTimestampsRef.current.filter((t) => now - t < 25000);
+        recent.push(now);
+        stallTimestampsRef.current = recent;
+
+        if (recent.length >= 2) {
+          attemptAutoDowngrade();
+          return;
+        }
+
+        // Single prolonged stall (> 4.5s total) also triggers step-down in Auto mode
+        stallTimerRef.current = setTimeout(() => {
+          if (
+            !video.paused &&
+            video.readyState < 3 &&
+            qualitySelectionRef.current === "auto" &&
+            !switchingQualityRef.current
+          ) {
+            attemptAutoDowngrade();
+          }
+        }, 2700);
+      }, 1800);
+    };
+
+    const onCanPlay = () => {
+      setBuffering(false);
+      clearTimeout(stallTimerRef.current);
+    };
 
     const onVideoError = () => {
       if (!video.getAttribute("src")) return;
@@ -1105,11 +1426,50 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     const onWebkitBeginFs = () => setFullscreen(true);
     const onWebkitEndFs = () => setFullscreen(false);
 
+    // Smooth playback auto-upgrade check (Auto mode only)
+    const upgradeCheckInterval = setInterval(() => {
+      if (
+        qualitySelectionRef.current !== "auto" ||
+        !isCloudId(id) ||
+        video.paused ||
+        switchingQualityRef.current ||
+        !smoothSinceRef.current
+      ) {
+        return;
+      }
+      const srcTier = getTierHeight(sourceSizeRef.current.width, sourceSizeRef.current.height);
+      if (!srcTier || activeTierHeightRef.current >= srcTier) return;
+
+      const now = Date.now();
+      if (now - smoothSinceRef.current < 45000) return;
+      if (now - lastQualitySwitchAtRef.current < 60000) return;
+
+      const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      if (conn?.downlink > 0 && conn.downlink < 2.2) return;
+
+      const ladder = buildTierLadder(srcTier);
+      const curIdx = ladder.indexOf(activeTierHeightRef.current);
+      if (curIdx > 0) {
+        const nextHigher = ladder[curIdx - 1];
+        lastQualitySwitchAtRef.current = now;
+        smoothSinceRef.current = now;
+        if (switchStreamRef.current) {
+          showToast(`Auto upgraded to ${formatTierLabel(nextHigher)}`);
+          switchStreamRef.current({
+            targetTier: nextHigher,
+            startTime: realCurrentTimeRef.current,
+            autoPlay: true,
+          });
+        }
+      }
+    }, 10000);
+
     video.addEventListener("timeupdate", updateTime);
     video.addEventListener("durationchange", updateMetadata);
     video.addEventListener("loadedmetadata", updateMetadata);
     video.addEventListener("progress", updateBuffered);
     video.addEventListener("play", onPlay);
+    video.addEventListener("playing", onPlaying);
     video.addEventListener("pause", onPause);
     video.addEventListener("ended", onEnded);
     video.addEventListener("waiting", onWaiting);
@@ -1136,11 +1496,14 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 
     return () => {
+      clearInterval(upgradeCheckInterval);
+      clearTimeout(stallTimerRef.current);
       video.removeEventListener("timeupdate", updateTime);
       video.removeEventListener("durationchange", updateMetadata);
       video.removeEventListener("loadedmetadata", updateMetadata);
       video.removeEventListener("progress", updateBuffered);
       video.removeEventListener("play", onPlay);
+      video.removeEventListener("playing", onPlaying);
       video.removeEventListener("pause", onPause);
       video.removeEventListener("ended", onEnded);
       video.removeEventListener("waiting", onWaiting);
@@ -1152,7 +1515,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
     };
-  }, [id, scheduleHide, sleepOption, syncTextTracks]);
+  }, [id, scheduleHide, showToast, sleepOption, syncTextTracks]);
 
   // Desktop keyboard shortcuts
   useEffect(() => {
@@ -1165,9 +1528,10 @@ function VideoPlayer({ videos = [], isOwner = false }) {
         return;
       }
 
-      if (event.key >= "0" && event.key <= "9" && videoRef.current?.duration) {
+      const jumpDur = fullDurationRef.current || videoRef.current?.duration || 0;
+      if (event.key >= "0" && event.key <= "9" && jumpDur > 0) {
         event.preventDefault();
-        seekTo((Number(event.key) / 10) * videoRef.current.duration);
+        seekTo((Number(event.key) / 10) * jumpDur);
         return;
       }
 
@@ -1248,25 +1612,22 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     changeSpeed,
   ]);
 
-  // Load playback stream
+  // Load playback stream & dynamic cloud quality switcher
   useEffect(() => {
     let cancelled = false;
-    let sessionId = null;
-    let sessionStopped = false;
 
-    const stopSession = async () => {
-      if (!sessionId || sessionStopped) return;
-      sessionStopped = true;
-      const currentSession = sessionId;
-      sessionId = null;
+    const stopActiveHlsSession = async () => {
+      const current = activeHlsSessionRef.current;
+      if (!current?.id) return;
+      activeHlsSessionRef.current = { id: null, isCloud: false };
       try {
-        await deleteHlsSession(currentSession);
+        await deleteHlsSession(current.id, current.isCloud);
       } catch (err) {
         console.error("Could not stop HLS session:", err);
       }
     };
 
-    const destroyPlayer = () => {
+    const destroyMediaOnly = () => {
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -1284,14 +1645,18 @@ function VideoPlayer({ videos = [], isOwner = false }) {
         videoRef.current.volume = volumeRef.current;
       }
       usingAltAudioRef.current = false;
+    };
+
+    const destroyAll = () => {
+      destroyMediaOnly();
       subtitleBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       subtitleBlobUrlsRef.current = [];
     };
 
-    const waitForPlaylist = async (url) => {
+    const waitForPlaylist = async (url, token) => {
       for (let attempt = 1; attempt <= 60; attempt++) {
-        if (cancelled) return false;
-        setStatus(`Preparing compatible stream... (${attempt * 2}s)`);
+        if (cancelled || token !== switchTokenRef.current) return false;
+        setStatus(`Preparing ${formatTierLabel(activeTierHeightRef.current)} stream... (${attempt * 2}s)`);
         try {
           const response = await fetch(url, { cache: "no-store" });
           if (response.ok) return true;
@@ -1304,43 +1669,258 @@ function VideoPlayer({ videos = [], isOwner = false }) {
       throw new Error("Stream preparation timed out after 120 seconds.");
     };
 
+    const switchCloudStream = async ({
+      targetTier,
+      startTime = 0,
+      audioStreamOverride = null,
+      autoPlay = true,
+    }) => {
+      const info = playbackInfoRef.current;
+      if (!info || !isCloudId(id)) return;
+
+      const token = ++switchTokenRef.current;
+      switchingQualityRef.current = true;
+      setBuffering(true);
+      clearTimeout(stallTimerRef.current);
+
+      await stopActiveHlsSession();
+      destroyMediaOnly();
+      if (cancelled || token !== switchTokenRef.current) {
+        switchingQualityRef.current = false;
+        return;
+      }
+
+      const safeStart = Math.max(0, Number(startTime) || 0);
+      const srcTier = info.sourceTierHeight || getTierHeight(sourceSizeRef.current.width, sourceSizeRef.current.height);
+      const useDirect = !srcTier || targetTier >= srcTier;
+
+      try {
+        if (useDirect) {
+          hlsStartOffsetRef.current = 0;
+          setHlsStartOffset(0);
+          rawBufferedEndRef.current = 0;
+          setBufferedEnd(0);
+          activeTierHeightRef.current = srcTier || 0;
+          setActiveTierHeight(srcTier || 0);
+          setPlaybackMode("Direct stream");
+          setStatus("Ready to play");
+
+          const video = videoRef.current;
+          if (!video) return;
+
+          const baseURL = window.location.origin;
+          const streamUrl = new URL(info.streamUrl, `${baseURL}/`).href;
+
+          const currentAudioKey = activeAudioRef.current;
+          const tracks = cloudAudioTracksRef.current;
+          if (tracks.length > 0 && String(currentAudioKey).startsWith("cloud:")) {
+            const chosenIdx = Number(String(currentAudioKey).slice(6));
+            const defaultTrack = tracks.find((t) => t.defaultTrack) || tracks[0];
+            const chosenTrack = tracks.find((t) => t.streamIndex === chosenIdx);
+            if (chosenTrack && chosenTrack.streamIndex !== defaultTrack?.streamIndex) {
+              usingAltAudioRef.current = true;
+              video.muted = true;
+              setAltAudioSrc(resolveCloudUrl(chosenTrack.url));
+            } else {
+              usingAltAudioRef.current = false;
+              setAltAudioSrc("");
+              video.muted = mutedRef.current;
+              video.volume = volumeRef.current;
+            }
+          }
+
+          const onLoaded = () => {
+            video.removeEventListener("loadedmetadata", onLoaded);
+            if (cancelled || token !== switchTokenRef.current) return;
+            if (safeStart > 0.5 && (!video.duration || safeStart < video.duration - 2)) {
+              video.currentTime = safeStart;
+            }
+            video.playbackRate = speedRef.current;
+            switchingQualityRef.current = false;
+            if (autoPlay) video.play().catch(console.error);
+          };
+          video.addEventListener("loadedmetadata", onLoaded);
+          video.src = streamUrl;
+          video.load();
+          return;
+        }
+
+        // Ephemeral Cloud HLS transcode for downgraded resolution
+        hlsStartOffsetRef.current = safeStart;
+        setHlsStartOffset(safeStart);
+        rawBufferedEndRef.current = 0;
+        setBufferedEnd(safeStart);
+        activeTierHeightRef.current = targetTier;
+        setActiveTierHeight(targetTier);
+        setPlaybackMode(`${formatTierLabel(targetTier)} Stream`);
+        setStatus(`Preparing ${formatTierLabel(targetTier)} stream...`);
+
+        usingAltAudioRef.current = false;
+        setAltAudioSrc("");
+        setAudioLoading(false);
+
+        let audioIdx = -1;
+        if (typeof audioStreamOverride === "number" && audioStreamOverride >= 0) {
+          audioIdx = audioStreamOverride;
+        } else if (String(activeAudioRef.current).startsWith("cloud:")) {
+          audioIdx = Number(String(activeAudioRef.current).slice(6));
+        }
+
+        const session = await startHlsPlayback(id, {
+          height: targetTier,
+          start: safeStart,
+          audioStream: audioIdx,
+        });
+
+        if (cancelled || token !== switchTokenRef.current) {
+          await deleteHlsSession(session.sessionId, true);
+          return;
+        }
+
+        activeHlsSessionRef.current = { id: session.sessionId, isCloud: true };
+        const playlistUrl = resolveCloudUrl(session.playlistUrl);
+
+        const ready = await waitForPlaylist(playlistUrl, token);
+        if (cancelled || token !== switchTokenRef.current || !ready) return;
+
+        const video = videoRef.current;
+        if (!video) return;
+
+        if (Hls.isSupported()) {
+          const hls = new Hls({
+            enableWorker: true,
+            maxBufferLength: 16,
+            maxMaxBufferLength: 32,
+          });
+          hlsRef.current = hls;
+
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (cancelled || token !== switchTokenRef.current) return;
+            switchingQualityRef.current = false;
+            setStatus(`Playing ${formatTierLabel(targetTier)}`);
+            video.muted = mutedRef.current;
+            video.volume = volumeRef.current;
+            video.playbackRate = speedRef.current;
+            if (autoPlay) video.play().catch(console.error);
+          });
+
+          hls.on(Hls.Events.ERROR, (_, data) => {
+            if (!data.fatal || cancelled || token !== switchTokenRef.current) return;
+            switchingQualityRef.current = false;
+            if (
+              qualitySelectionRef.current === "auto" &&
+              data.type === Hls.ErrorTypes.NETWORK_ERROR
+            ) {
+              const ladder = buildTierLadder(srcTier);
+              const idx = ladder.indexOf(targetTier);
+              if (idx >= 0 && idx < ladder.length - 1) {
+                const lower = ladder[idx + 1];
+                showToast(`Auto adjusted to ${formatTierLabel(lower)}`);
+                switchCloudStream({ targetTier: lower, startTime: realCurrentTimeRef.current, autoPlay: true });
+                return;
+              }
+            }
+            setError(`Stream interrupted at ${formatTierLabel(targetTier)}. Try another resolution.`);
+            setStatus("Playback failed");
+            setBuffering(false);
+            destroyMediaOnly();
+            stopActiveHlsSession();
+          });
+
+          hls.loadSource(playlistUrl);
+          hls.attachMedia(video);
+          return;
+        }
+
+        if (video.canPlayType("application/vnd.apple.mpegurl")) {
+          video.src = playlistUrl;
+          video.load();
+          video.playbackRate = speedRef.current;
+          switchingQualityRef.current = false;
+          if (autoPlay) video.play().catch(console.error);
+          setStatus(`Playing ${formatTierLabel(targetTier)}`);
+          return;
+        }
+
+        throw new Error("Your browser does not support HLS playback.");
+      } catch (err) {
+        switchingQualityRef.current = false;
+        setBuffering(false);
+        if (!cancelled && token === switchTokenRef.current) {
+          setError(err.message || "Could not switch video quality.");
+          setStatus("Playback failed");
+        }
+        await stopActiveHlsSession();
+      }
+    };
+
+    switchStreamRef.current = switchCloudStream;
+
+    const handlePageUnload = () => {
+      const active = activeHlsSessionRef.current;
+      if (active?.id) {
+        deleteHlsSession(active.id, active.isCloud, true);
+      }
+    };
+    window.addEventListener("pagehide", handlePageUnload);
+
     const playVideo = async () => {
       try {
+        switchTokenRef.current++;
         setStatus("Checking video compatibility...");
         setError("");
         setPlaybackMode("");
         setHlsLevels([]);
         setSelectedLevel(-1);
+        setQualitySelection("auto");
+        qualitySelectionRef.current = "auto";
+        setActiveTierHeight(0);
+        activeTierHeightRef.current = 0;
+        setSourceSize({ width: 0, height: 0 });
+        sourceSizeRef.current = { width: 0, height: 0 };
         setNativeSize({ width: 0, height: 0 });
+        setFullDuration(0);
+        fullDurationRef.current = 0;
+        setHlsStartOffset(0);
+        hlsStartOffsetRef.current = 0;
+        realCurrentTimeRef.current = 0;
+        rawBufferedEndRef.current = 0;
         setResumedFrom(0);
         setCloudSubtitles([]);
         setHlsSubtitles([]);
         setActiveSubtitle("off");
         setCloudAudioTracks([]);
+        cloudAudioTracksRef.current = [];
         setHlsAudioTracks([]);
         setNativeAudioTracks([]);
         setActiveAudio("default");
+        activeAudioRef.current = "default";
         setAltAudioSrc("");
         setAudioLoading(false);
         lastActiveSubtitleRef.current = "";
+        stallTimestampsRef.current = [];
+        smoothSinceRef.current = 0;
 
         const playback = await getPlaybackInfo(id);
         if (cancelled) return;
 
         if (Array.isArray(playback.audioTracks) && playback.audioTracks.length > 0) {
           setCloudAudioTracks(playback.audioTracks);
+          cloudAudioTracksRef.current = playback.audioTracks;
           const def =
             playback.audioTracks.find((t) => t.defaultTrack) || playback.audioTracks[0];
           if (def) {
-            setActiveAudio(`cloud:${def.streamIndex}`);
+            const key = `cloud:${def.streamIndex}`;
+            setActiveAudio(key);
+            activeAudioRef.current = key;
           }
         }
 
         if (Array.isArray(playback.subtitles) && playback.subtitles.length > 0) {
           Promise.all(
             playback.subtitles.map(async (sub) => {
-              const blobUrl = await fetchVttBlobUrl(sub.url);
-              return blobUrl ? { ...sub, blobUrl } : null;
+              const data = await fetchVttSubData(sub.url, hlsStartOffsetRef.current);
+              return data ? { ...sub, ...data } : null;
             })
           ).then((loadedSubs) => {
             if (cancelled) return;
@@ -1351,9 +1931,56 @@ function VideoPlayer({ videos = [], isOwner = false }) {
         const baseURL = window.location.origin;
 
         if (playback.action === "PLAY_ORIGINAL") {
+          const probedWidth = Number(playback.videoWidth || 0);
+          const probedHeight = Number(playback.videoHeight || 0);
+          const probedDur = Number(playback.durationSeconds || 0);
+
+          if (probedWidth > 0 && probedHeight > 0) {
+            sourceSizeRef.current = { width: probedWidth, height: probedHeight };
+            setSourceSize({ width: probedWidth, height: probedHeight });
+          }
+          if (probedDur > 0) {
+            fullDurationRef.current = probedDur;
+            setFullDuration(probedDur);
+            setDuration(probedDur);
+          }
+
+          const srcTier = getTierHeight(probedWidth, probedHeight);
+          playbackInfoRef.current = {
+            streamUrl: playback.streamUrl,
+            sourceTierHeight: srcTier,
+            fullDuration: probedDur,
+          };
+
+          let startAt = 0;
+          const saved = Number(localStorage.getItem(`mediavault_progress_${id}`) || 0);
+          if (saved > 5 && (!probedDur || saved < probedDur - 8)) {
+            startAt = saved;
+            resumeAppliedRef.current = true;
+            setResumedFrom(saved);
+          }
+
+          const ladder = buildTierLadder(srcTier);
+          const initialTier = isCloudId(id) && ladder.length > 0
+            ? pickInitialAutoTier(ladder)
+            : srcTier;
+
+          if (isCloudId(id) && initialTier > 0 && initialTier < srcTier) {
+            await switchCloudStream({
+              targetTier: initialTier,
+              startTime: startAt,
+              autoPlay: true,
+            });
+            return;
+          }
+
           const streamUrl = new URL(playback.streamUrl, `${baseURL}/`).href;
           setPlaybackMode("Direct stream");
           setStatus("Ready to play");
+          if (srcTier > 0) {
+            activeTierHeightRef.current = srcTier;
+            setActiveTierHeight(srcTier);
+          }
 
           videoRef.current.src = streamUrl;
           videoRef.current.load();
@@ -1361,18 +1988,20 @@ function VideoPlayer({ videos = [], isOwner = false }) {
           return;
         }
 
+        // Legacy local backend HLS fallback (non-cloud incompatible containers)
         setStatus("Preparing compatible stream...");
         const session = await startHlsPlayback(id);
         if (cancelled) {
-          await deleteHlsSession(session.sessionId);
+          await deleteHlsSession(session.sessionId, false);
           return;
         }
 
-        sessionId = session.sessionId;
+        activeHlsSessionRef.current = { id: session.sessionId, isCloud: false };
         const playlistUrl = new URL(session.playlistUrl, `${baseURL}/`).href;
         setPlaybackMode("HLS adaptive");
 
-        const ready = await waitForPlaylist(playlistUrl);
+        const token = switchTokenRef.current;
+        const ready = await waitForPlaylist(playlistUrl, token);
         if (cancelled || !ready) return;
 
         const video = videoRef.current;
@@ -1444,8 +2073,8 @@ function VideoPlayer({ videos = [], isOwner = false }) {
             if (!data.fatal || cancelled) return;
             setError(`HLS error: ${data.type} - ${data.details}`);
             setStatus("Playback failed");
-            destroyPlayer();
-            stopSession();
+            destroyAll();
+            stopActiveHlsSession();
           });
 
           hls.loadSource(playlistUrl);
@@ -1469,41 +2098,59 @@ function VideoPlayer({ videos = [], isOwner = false }) {
           setError(err.message);
           setStatus("Playback failed");
         }
-        await stopSession();
+        await stopActiveHlsSession();
       }
     };
 
-    destroyPlayer();
+    destroyAll();
     playVideo();
 
     return () => {
       cancelled = true;
+      window.removeEventListener("pagehide", handlePageUnload);
       clearTimeout(hideTimerRef.current);
       clearTimeout(tapTimerRef.current);
       clearTimeout(feedbackTimerRef.current);
-      destroyPlayer();
-      stopSession();
+      clearTimeout(stallTimerRef.current);
+      destroyAll();
+      stopActiveHlsSession();
     };
-  }, [id, fetchVttBlobUrl]);
+  }, [id, fetchVttSubData, showToast]);
 
-  const progress = duration ? (currentTime / duration) * 100 : 0;
-  const bufferedProgress = duration
-    ? Math.min(100, (bufferedEnd / duration) * 100)
+  const effectiveDuration = fullDuration > 0 ? fullDuration : duration;
+  const progress = effectiveDuration ? (currentTime / effectiveDuration) * 100 : 0;
+  const bufferedProgress = effectiveDuration
+    ? Math.min(100, (bufferedEnd / effectiveDuration) * 100)
     : 0;
 
+  const sourceTierHeight =
+    getTierHeight(sourceSize.width, sourceSize.height) ||
+    getTierHeight(nativeSize.width, nativeSize.height);
+
+  const tierLadder = useMemo(
+    () => (isCloudId(id) ? buildTierLadder(sourceTierHeight) : []),
+    [id, sourceTierHeight]
+  );
+
   const resolutionLabel =
-    selectedLevel >= 0 && hlsLevels[selectedLevel]
-      ? `${hlsLevels[selectedLevel].height}p`
-      : getResolutionLabel(nativeSize.width, nativeSize.height);
+    activeTierHeight > 0
+      ? formatTierLabel(activeTierHeight)
+      : selectedLevel >= 0 && hlsLevels[selectedLevel]
+        ? `${hlsLevels[selectedLevel].height}p`
+        : sourceTierHeight > 0
+          ? formatTierLabel(sourceTierHeight)
+          : getResolutionLabel(nativeSize.width, nativeSize.height);
 
   const activeQualityText =
-    hlsLevels.length > 1
-      ? selectedLevel === -1
+    tierLadder.length > 0
+      ? qualitySelection === "auto"
         ? `Auto (${resolutionLabel})`
-        : resolutionLabel
-      : nativeSize.height
-        ? `${resolutionLabel} (${nativeSize.width}×${nativeSize.height})`
-        : "Original";
+        : formatTierLabel(Number(qualitySelection))
+      : hlsLevels.length > 1
+        ? selectedLevel === -1
+          ? `Auto (${resolutionLabel})`
+          : resolutionLabel
+        : resolutionLabel;
 
   return (
     <div className={`cinema-page ${theaterMode ? "theater-active" : ""}`}>
@@ -1521,8 +2168,8 @@ function VideoPlayer({ videos = [], isOwner = false }) {
           {videoMeta?.category && (
             <span className="playback-badge">{videoMeta.category}</span>
           )}
-          {nativeSize.height > 0 && (
-            <span className="playback-badge badge-quality">{resolutionLabel}</span>
+          {(activeTierHeight > 0 || nativeSize.height > 0) && (
+            <span className="playback-badge badge-quality">{activeQualityText}</span>
           )}
           {playbackMode && (
             <span className="playback-badge">{playbackMode}</span>
@@ -1616,7 +2263,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
 
         {showStats && (
           <div className="stats-hud">
-            <div><strong>Resolution:</strong> {nativeSize.width ? `${nativeSize.width}×${nativeSize.height} (${resolutionLabel})` : "Detecting..."}</div>
+            <div><strong>Resolution:</strong> {nativeSize.width ? `${nativeSize.width}×${nativeSize.height} (${activeQualityText})` : activeQualityText}</div>
             <div><strong>Stream:</strong> {playbackMode || "Standard"}</div>
             <div><strong>Audio / Sub:</strong> {activeAudioLabel} · {activeSubtitleLabel}</div>
             <div><strong>Speed / Fit:</strong> {speed}x · {fitMode}</div>
@@ -1664,8 +2311,8 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                 {sleepRemainingSec > 0 && (
                   <span className="top-chip">Sleep {formatTime(sleepRemainingSec)}</span>
                 )}
-                {nativeSize.height > 0 && (
-                  <span className="top-chip">{resolutionLabel}</span>
+                {(activeTierHeight > 0 || nativeSize.height > 0) && (
+                  <span className="top-chip">{activeQualityText}</span>
                 )}
                 <button
                   type="button"
@@ -1714,21 +2361,21 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                   className="seek-bar"
                   type="range"
                   min="0"
-                  max={duration || 0}
+                  max={effectiveDuration || 0}
                   step="0.1"
-                  value={Math.min(currentTime, duration || 0)}
+                  value={Math.min(currentTime, effectiveDuration || 0)}
                   style={{
                     "--progress": `${progress}%`,
                     "--buffered": `${bufferedProgress}%`,
                   }}
                   onMouseMove={(e) => {
-                    if (!duration) return;
+                    if (!effectiveDuration) return;
                     const rect = e.currentTarget.getBoundingClientRect();
                     const pct = Math.max(
                       0,
                       Math.min(100, ((e.clientX - rect.left) / rect.width) * 100)
                     );
-                    setHoverSeek({ percent: pct, time: (pct / 100) * duration });
+                    setHoverSeek({ percent: pct, time: (pct / 100) * effectiveDuration });
                   }}
                   onMouseLeave={() => setHoverSeek(null)}
                   onChange={(e) => {
@@ -1822,7 +2469,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                   />
 
                   <span className="time-display">
-                    {formatTime(currentTime)} / {formatTime(duration)}
+                    {formatTime(currentTime)} / {formatTime(effectiveDuration)}
                   </span>
                 </div>
 
@@ -1866,7 +2513,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                     >
                       <Icon name="settings" />
                       <span className="settings-badge-text">
-                        {nativeSize.height > 0 ? resolutionLabel : `${speed}x`}
+                        {(activeTierHeight > 0 || nativeSize.height > 0) ? resolutionLabel : `${speed}x`}
                       </span>
                     </button>
 
@@ -2100,7 +2747,39 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                             >
                               ‹ Resolution
                             </button>
-                            {hlsLevels.length > 1 ? (
+                            {tierLadder.length > 0 ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className={`speed-option ${qualitySelection === "auto" ? "selected" : ""}`}
+                                  onClick={() => {
+                                    selectQualityOption("auto");
+                                    setSettingsOpen(false);
+                                  }}
+                                >
+                                  <span>Auto ({resolutionLabel})</span>
+                                  {qualitySelection === "auto" && <span className="speed-check">✓</span>}
+                                </button>
+                                {tierLadder.map((tier) => {
+                                  const label = formatTierLabel(tier);
+                                  const isSelected = qualitySelection === tier;
+                                  return (
+                                    <button
+                                      type="button"
+                                      key={tier}
+                                      className={`speed-option ${isSelected ? "selected" : ""}`}
+                                      onClick={() => {
+                                        selectQualityOption(tier);
+                                        setSettingsOpen(false);
+                                      }}
+                                    >
+                                      <span>{label}</span>
+                                      {isSelected && <span className="speed-check">✓</span>}
+                                    </button>
+                                  );
+                                })}
+                              </>
+                            ) : hlsLevels.length > 1 ? (
                               <>
                                 <button
                                   type="button"
@@ -2113,31 +2792,34 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                                   <span>Auto ({resolutionLabel})</span>
                                   {selectedLevel === -1 && <span className="speed-check">✓</span>}
                                 </button>
-                                {hlsLevels.map((lvl, idx) => (
-                                  <button
-                                    type="button"
-                                    key={`${lvl.height}-${idx}`}
-                                    className={`speed-option ${selectedLevel === idx ? "selected" : ""}`}
-                                    onClick={() => {
-                                      changeHlsLevel(idx);
-                                      setSettingsOpen(false);
-                                    }}
-                                  >
-                                    <span>{lvl.height}p</span>
-                                    {selectedLevel === idx && <span className="speed-check">✓</span>}
-                                  </button>
-                                ))}
+                                {[...hlsLevels]
+                                  .map((lvl, idx) => ({ lvl, idx }))
+                                  .sort((a, b) => (b.lvl.height || 0) - (a.lvl.height || 0))
+                                  .map(({ lvl, idx }) => (
+                                    <button
+                                      type="button"
+                                      key={`${lvl.height}-${idx}`}
+                                      className={`speed-option ${selectedLevel === idx ? "selected" : ""}`}
+                                      onClick={() => {
+                                        changeHlsLevel(idx);
+                                        setSettingsOpen(false);
+                                      }}
+                                    >
+                                      <span>{lvl.height}p</span>
+                                      {selectedLevel === idx && <span className="speed-check">✓</span>}
+                                    </button>
+                                  ))}
                               </>
                             ) : (
                               <div className="settings-info-block">
                                 <div className="speed-option selected">
-                                  <span>Original · {resolutionLabel}</span>
+                                  <span>{resolutionLabel}</span>
                                   <span className="speed-check">✓</span>
                                 </div>
                                 <p>
                                   {nativeSize.width
-                                    ? `Streaming native ${nativeSize.width}×${nativeSize.height} directly from cloud storage.`
-                                    : "Direct original cloud stream."}
+                                    ? `Streaming ${nativeSize.width}×${nativeSize.height} directly from cloud storage.`
+                                    : "Detecting stream resolution..."}
                                 </p>
                               </div>
                             )}

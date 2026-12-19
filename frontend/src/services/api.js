@@ -3,7 +3,7 @@
 const api = axios.create({ baseURL: `${import.meta.env.VITE_API_URL}/api`, });
 const cloudApi = axios.create({ baseURL: import.meta.env.VITE_CLOUD_API_URL || "" });
 export const isCloudId = (id) => String(id).startsWith("cloud:");
-const rawId = (id) => isCloudId(id) ? String(id).slice(6) : id;
+export const rawId = (id) => isCloudId(id) ? String(id).slice(6) : id;
 
 export const resolveCloudUrl = (url) => {
   if (!url) return "";
@@ -129,10 +129,34 @@ export const getDownloadUrl = (id) => {
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
   return `${apiBase}/api/videos/${id}/stream`;
 };
-export const startHlsPlayback = async (id) => {
-  if (isCloudId(id)) throw new Error("Cloud HLS transcoding is not enabled yet. This cloud file must use a browser-compatible video codec.");
+export const startHlsPlayback = async (id, { height = 480, start = 0, audioStream = -1 } = {}) => {
+  if (isCloudId(id)) {
+    const params = new URLSearchParams({
+      height: String(Math.round(height || 480)),
+      start: String(Math.max(0, Number(start) || 0).toFixed(2)),
+      audioStream: String(Number.isInteger(audioStream) ? audioStream : -1),
+    });
+    return (await cloudApi.post(`/api/videos/${rawId(id)}/hls?${params.toString()}`, null, { timeout: 25000 })).data;
+  }
   return (await api.post(`/videos/${id}/hls`)).data;
 };
-export const deleteHlsSession = async (sessionId) => { if (sessionId) await api.delete(`/hls/${sessionId}`); };
+export const deleteHlsSession = async (sessionId, isCloud = false, keepalive = false) => {
+  if (!sessionId) return;
+  if (isCloud) {
+    const url = resolveCloudUrl(`/api/hls/${sessionId}`);
+    if (keepalive && typeof fetch === "function") {
+      fetch(url, { method: "DELETE", keepalive: true }).catch(() => {});
+      return;
+    }
+    await cloudApi.delete(`/api/hls/${sessionId}`);
+    return;
+  }
+  if (keepalive && typeof fetch === "function") {
+    const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+    fetch(`${apiBase}/api/hls/${sessionId}`, { method: "DELETE", keepalive: true }).catch(() => {});
+    return;
+  }
+  await api.delete(`/hls/${sessionId}`);
+};
 export default api;
 

@@ -171,7 +171,7 @@ public class CloudVideoController {
     @GetMapping("/{id}/playback")
     public Map<String, Object> playback(@PathVariable String id) {
         CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if (!v.isTracksProbed()) {
+        if (!v.isTracksProbed() || v.getVideoWidth() <= 0) {
             v = probeAndExtractEmbeddedTracks(v);
         }
         String videoId = v.getId();
@@ -197,6 +197,9 @@ public class CloudVideoController {
                 "action", "PLAY_ORIGINAL",
                 "streamUrl", storage.signedPlaybackUrl(v.getObjectKey(), v.getContentType()),
                 "downloadUrl", "/api/videos/" + videoId + "/download",
+                "videoWidth", v.getVideoWidth(),
+                "videoHeight", v.getVideoHeight(),
+                "durationSeconds", v.getDurationSeconds(),
                 "subtitles", subtitlePayload,
                 "audioTracks", audioPayload
         );
@@ -324,14 +327,15 @@ public class CloudVideoController {
 
     private synchronized CloudVideo probeAndExtractEmbeddedTracks(CloudVideo v) {
         CloudVideo fresh = repository.findById(v.getId()).orElse(v);
-        if (fresh.isTracksProbed()) return fresh;
+        if (fresh.isTracksProbed() && fresh.getVideoWidth() > 0) return fresh;
 
+        boolean tracksAlreadyProbed = fresh.isTracksProbed();
         String videoUrl = storage.signedPlaybackUrl(fresh.getObjectKey(), fresh.getContentType());
         Process probe = null;
         try {
             probe = new ProcessBuilder(
                     "ffprobe", "-v", "error",
-                    "-show_entries", "stream=index,codec_type,codec_name:stream_tags=language,title:stream_disposition=default",
+                    "-show_entries", "format=duration:stream=index,codec_type,codec_name,width,height:stream_tags=language,title:stream_disposition=default",
                     "-of", "json", videoUrl
             ).redirectError(ProcessBuilder.Redirect.DISCARD).start();
 
@@ -343,7 +347,13 @@ public class CloudVideoController {
                 return fresh;
             }
 
-            JsonNode streams = objectMapper.readTree(outBytes).path("streams");
+            JsonNode root = objectMapper.readTree(outBytes);
+            double dur = root.path("format").path("duration").asDouble(0);
+            if (dur > 0) {
+                fresh.setDurationSeconds(dur);
+            }
+
+            JsonNode streams = root.path("streams");
             if (!streams.isArray()) {
                 fresh.setTracksProbed(true);
                 return repository.save(fresh);
@@ -362,7 +372,14 @@ public class CloudVideoController {
                 String title = tags.path("title").asText("");
                 boolean isDefault = s.path("disposition").path("default").asInt(0) == 1;
 
-                if ("audio".equals(type) && idx >= 0) {
+                if ("video".equals(type) && fresh.getVideoWidth() <= 0) {
+                    int w = s.path("width").asInt(0);
+                    int h = s.path("height").asInt(0);
+                    if (w > 0 && h > 0) {
+                        fresh.setVideoWidth(w);
+                        fresh.setVideoHeight(h);
+                    }
+                } else if (!tracksAlreadyProbed && "audio".equals(type) && idx >= 0) {
                     CloudVideo.AudioTrack a = new CloudVideo.AudioTrack();
                     a.setStreamIndex(idx);
                     a.setCodec(codec);
@@ -371,7 +388,7 @@ public class CloudVideoController {
                     a.setDefaultTrack(isDefault);
                     foundAudio.add(a);
                     audioNum++;
-                } else if ("subtitle".equals(type) && idx >= 0 && extractedSubs < 6
+                } else if (!tracksAlreadyProbed && "subtitle".equals(type) && idx >= 0 && extractedSubs < 6
                         && TEXT_SUBTITLE_CODECS.contains(codec.toLowerCase(Locale.ROOT))) {
                     boolean alreadyExists = fresh.getSubtitles().stream()
                             .anyMatch(existing -> Integer.valueOf(idx).equals(existing.getSourceStreamIndex()));
@@ -396,11 +413,13 @@ public class CloudVideoController {
                 }
             }
 
-            if (!foundAudio.isEmpty() && foundAudio.stream().noneMatch(CloudVideo.AudioTrack::isDefaultTrack)) {
-                foundAudio.get(0).setDefaultTrack(true);
+            if (!tracksAlreadyProbed) {
+                if (!foundAudio.isEmpty() && foundAudio.stream().noneMatch(CloudVideo.AudioTrack::isDefaultTrack)) {
+                    foundAudio.get(0).setDefaultTrack(true);
+                }
+                fresh.setAudioTracks(foundAudio);
+                fresh.setTracksProbed(true);
             }
-            fresh.setAudioTracks(foundAudio);
-            fresh.setTracksProbed(true);
             return repository.save(fresh);
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();

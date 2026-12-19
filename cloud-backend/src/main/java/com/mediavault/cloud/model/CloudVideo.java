@@ -19,6 +19,9 @@ public class CloudVideo {
     private String category;
     private Instant addedAt;
     private boolean tracksProbed;
+    private int videoWidth;
+    private int videoHeight;
+    private double durationSeconds;
     private List<SubtitleTrack> subtitles = new ArrayList<>();
     private List<AudioTrack> audioTracks = new ArrayList<>();
 
@@ -34,6 +37,9 @@ public class CloudVideo {
     public String getCategory(){return category;} public void setCategory(String v){category=v;}
     public Instant getAddedAt(){return addedAt;} public void setAddedAt(Instant v){addedAt=v;}
     public boolean isTracksProbed(){return tracksProbed;} public void setTracksProbed(boolean v){tracksProbed=v;}
+    public int getVideoWidth(){return videoWidth;} public void setVideoWidth(int v){videoWidth=v;}
+    public int getVideoHeight(){return videoHeight;} public void setVideoHeight(int v){videoHeight=v;}
+    public double getDurationSeconds(){return durationSeconds;} public void setDurationSeconds(double v){durationSeconds=v;}
     public List<SubtitleTrack> getSubtitles(){return subtitles;} public void setSubtitles(List<SubtitleTrack> v){subtitles=v==null?new ArrayList<>():v;}
     public List<AudioTrack> getAudioTracks(){return audioTracks;} public void setAudioTracks(List<AudioTrack> v){audioTracks=v==null?new ArrayList<>():v;}
 
