@@ -245,6 +245,7 @@ function OwnerAccess({ onUnlock, authError }) {
 function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   const cloudMode = Boolean(import.meta.env.VITE_CLOUD_API_URL);
   const fileInput = useRef(null);
+  const subFileInput = useRef(null);
   const [folders, setFolders] = useState([]);
   const [folderPath, setFolderPath] = useState("");
   const [loading, setLoading] = useState(true);
@@ -252,6 +253,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [uploadFiles, setUploadFiles] = useState([]);
+  const [subtitleFiles, setSubtitleFiles] = useState([]);
   const [uploadCategory, setUploadCategory] = useState("Movies");
   const [uploadDescription, setUploadDescription] = useState("");
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -376,12 +378,15 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
           file,
           { title: file.name.replace(/\.[^.]+$/, ""), description: uploadDescription, category: uploadCategory },
           (percent) => setUploadProgress(Math.round(baseProgress + percent / uploadFiles.length)),
-          thumbnailBlob
+          thumbnailBlob,
+          subtitleFiles
         );
         completed++;
       }
       setUploadFiles([]);
+      setSubtitleFiles([]);
       if (fileInput.current) fileInput.current.value = "";
+      if (subFileInput.current) subFileInput.current.value = "";
       setUploadDescription("");
       setUploadProgress(100);
       setMessage(`Successfully uploaded ${uploadFiles.length} video(s) to cloud storage.`);
@@ -453,6 +458,21 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
             <ul className="manager-hint" aria-label="Files awaiting upload">
               {uploadFiles.map((file, index) => <li key={`${file.name}-${index}`}>{file.name}</li>)}
             </ul>
+          )}
+          <label className="upload-label" htmlFor="cloud-subtitle-files">Subtitles (optional .srt / .vtt)</label>
+          <input
+            ref={subFileInput}
+            id="cloud-subtitle-files"
+            type="file"
+            disabled={busy}
+            accept=".vtt,.srt,text/vtt,application/x-subrip"
+            multiple
+            onChange={(e) => setSubtitleFiles(Array.from(e.target.files || []))}
+          />
+          {subtitleFiles.length > 0 && (
+            <p className="manager-hint">
+              {subtitleFiles.length} subtitle file(s): {subtitleFiles.map((file) => file.name).join(", ")}
+            </p>
           )}
           <label className="upload-label" htmlFor="upload-category">Category</label>
           <select id="upload-category" value={uploadCategory} onChange={(e) => setUploadCategory(e.target.value)}>
@@ -816,7 +836,7 @@ function App() {
               }
             />
 
-            <Route path="/watch/:id" element={<VideoPlayer videos={videos} />} />
+            <Route path="/watch/:id" element={<VideoPlayer videos={videos} isOwner={!!adminKey} />} />
           </Routes>
         )}
       </main>

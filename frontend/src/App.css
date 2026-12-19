@@ -1855,3 +1855,89 @@
   display: flex;
   align-items: center;
 }
+
+/* Subtitles & Multi-Audio Controls */
+
+.cinema-player video::cue {
+  background: rgba(10, 9, 16, 0.82);
+  color: #f8f7fc;
+  font-family: inherit;
+  font-size: clamp(13px, 1.8vw, 18px);
+  line-height: 1.4;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.control-group button.cc-control svg {
+  width: 15px;
+  height: 15px;
+}
+
+.settings-val {
+  max-width: 105px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 6px;
+}
+
+.sub-option-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sub-option-row .speed-option {
+  flex: 1;
+  min-width: 0;
+}
+
+.control-group button.sub-delete-btn {
+  min-width: 26px;
+  width: 26px;
+  min-height: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  color: #f87171;
+  font-size: 15px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.control-group button.sub-delete-btn:hover {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+
+.sub-upload-wrap {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #ffffff14;
+}
+
+.control-group button.sub-upload-btn {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px dashed #a78bfa66;
+  border-radius: 8px;
+  background: rgba(139, 92, 246, 0.12);
+  color: #d8b4fe;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.control-group button.sub-upload-btn:hover {
+  border-color: #a78bfa;
+  background: rgba(139, 92, 246, 0.24);
+  color: #fff;
+}
+

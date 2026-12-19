@@ -1,17 +1,24 @@
 package com.mediavault.cloud.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mediavault.cloud.model.CloudVideo;
 import com.mediavault.cloud.repository.CloudVideoRepository;
 import com.mediavault.cloud.service.B2StorageService;
-
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -24,69 +31,127 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @RequestMapping("/api/videos")
 public class CloudVideoController {
+    private static final Set<String> TEXT_SUBTITLE_CODECS = Set.of(
+            "subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"
+    );
+    private static final Pattern SRT_TIMESTAMP = Pattern.compile("(\\d{2}:\\d{2}:\\d{2}),(\\d{3})");
+    private static final MediaType VTT_MEDIA_TYPE = MediaType.parseMediaType("text/vtt;charset=UTF-8");
+
     private final CloudVideoRepository repository;
     private final B2StorageService storage;
     private final String adminKey;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
     public CloudVideoController(CloudVideoRepository repository, B2StorageService storage,
             @Value("${mediavault.admin-key}") String adminKey) {
-        this.repository=repository; this.storage=storage; this.adminKey=adminKey;
+        this.repository = repository;
+        this.storage = storage;
+        this.adminKey = adminKey;
     }
+
     @GetMapping
-    public List<Map<String,Object>> list() {
-        return repository.findAll().stream().map(v -> Map.<String,Object>ofEntries(
-                Map.entry("id", "cloud:"+v.getId()),
+    public List<Map<String, Object>> list() {
+        return repository.findAll().stream().map(v -> Map.<String, Object>ofEntries(
+                Map.entry("id", "cloud:" + v.getId()),
                 Map.entry("title", v.getTitle()),
-                Map.entry("description", v.getDescription()==null?"":v.getDescription()),
+                Map.entry("description", v.getDescription() == null ? "" : v.getDescription()),
                 Map.entry("originalFilename", v.getOriginalFilename()),
                 Map.entry("contentType", v.getContentType()),
                 Map.entry("size", v.getSize()),
-                Map.entry("category", v.getCategory()==null?"Uncategorized":v.getCategory()),
+                Map.entry("category", v.getCategory() == null ? "Uncategorized" : v.getCategory()),
                 Map.entry("addedAt", v.getAddedAt()),
                 Map.entry("storageType", "CLOUD"),
-                Map.entry("thumbnailUrl", (v.getThumbnailKey()!=null && !v.getThumbnailKey().isBlank())
-                        ? storage.signedPlaybackUrl(v.getThumbnailKey(), "image/jpeg") : "")
+                Map.entry("thumbnailUrl", (v.getThumbnailKey() != null && !v.getThumbnailKey().isBlank())
+                        ? storage.signedPlaybackUrl(v.getThumbnailKey(), "image/jpeg") : ""),
+                Map.entry("subtitleCount", v.getSubtitles() == null ? 0 : v.getSubtitles().size()),
+                Map.entry("audioTrackCount", v.getAudioTracks() == null ? 0 : v.getAudioTracks().size())
         )).toList();
     }
-    @PostMapping(consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<?> upload(@RequestHeader(value="X-MediaVault-Admin-Key",required=false) String supplied,
+
+    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> upload(
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
             @RequestParam("file") MultipartFile file,
-            @RequestParam(value="thumbnail", required=false) MultipartFile thumbnail,
-            @RequestParam(defaultValue="") String title,
-            @RequestParam(defaultValue="") String description,
-            @RequestParam(defaultValue="Uncategorized") String category) throws Exception {
+            @RequestParam(value = "thumbnail", required = false) MultipartFile thumbnail,
+            @RequestParam(value = "subtitles", required = false) List<MultipartFile> subtitleFiles,
+            @RequestParam(defaultValue = "") String title,
+            @RequestParam(defaultValue = "") String description,
+            @RequestParam(defaultValue = "Uncategorized") String category) throws Exception {
         requireOwner(supplied);
-        if(file.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Choose a video file.");
-        if(file.getSize()>5L*1024*1024*1024) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,"Single-request uploads are limited to 5 GB.");
-        String original=file.getOriginalFilename()==null?"video":file.getOriginalFilename();
-        String safe=original.replaceAll("[^A-Za-z0-9._-]","_");
-        String uuid=UUID.randomUUID().toString();
-        String key="videos/"+uuid+"/"+safe;
-        String type=resolveContentType(file.getContentType(), original);
-        try (var input=file.getInputStream()) { storage.upload(key,input,file.getSize(),type); }
-        String thumbKey=null;
+        if (file.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a video file.");
+        if (file.getSize() > 5L * 1024 * 1024 * 1024) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Single-request uploads are limited to 5 GB.");
+        }
+        String original = file.getOriginalFilename() == null ? "video" : file.getOriginalFilename();
+        String safe = original.replaceAll("[^A-Za-z0-9._-]", "_");
+        String uuid = UUID.randomUUID().toString();
+        String key = "videos/" + uuid + "/" + safe;
+        String type = resolveContentType(file.getContentType(), original);
+        try (var input = file.getInputStream()) {
+            storage.upload(key, input, file.getSize(), type);
+        }
+
+        String thumbKey = null;
         if (thumbnail != null && !thumbnail.isEmpty() && thumbnail.getSize() <= 5L * 1024 * 1024) {
-            thumbKey="thumbnails/"+uuid+".jpg";
-            try (var thumbIn=thumbnail.getInputStream()) {
+            thumbKey = "thumbnails/" + uuid + ".jpg";
+            try (var thumbIn = thumbnail.getInputStream()) {
                 storage.upload(thumbKey, thumbIn, thumbnail.getSize(), "image/jpeg");
             } catch (Exception ignored) {
-                thumbKey=null;
+                thumbKey = null;
             }
         }
-        CloudVideo v=new CloudVideo(); v.setTitle(title.isBlank()?original:title.trim()); v.setDescription(description);
-        v.setOriginalFilename(original); v.setObjectKey(key); v.setThumbnailKey(thumbKey);
-        v.setContentType(type); v.setSize(file.getSize());
-        v.setCategory(category); v.setAddedAt(Instant.now());
-        try { return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id",repository.save(v).getId(),"message","Uploaded")); }
-        catch(Exception e) { storage.delete(key); storage.delete(thumbKey); throw e; }
+
+        List<CloudVideo.SubtitleTrack> uploadedSubs = new ArrayList<>();
+        if (subtitleFiles != null) {
+            for (MultipartFile subFile : subtitleFiles) {
+                if (subFile == null || subFile.isEmpty() || subFile.getSize() > 10L * 1024 * 1024) continue;
+                String subName = subFile.getOriginalFilename() == null ? "Subtitles" : subFile.getOriginalFilename();
+                String subLabel = subName.replaceFirst("\\.[^.]+$", "").trim();
+                if (subLabel.isEmpty()) subLabel = "Subtitles";
+                byte[] vttBytes = convertToVttBytes(subFile.getBytes());
+                String subId = UUID.randomUUID().toString().substring(0, 8);
+                String subKey = "subtitles/" + uuid + "/" + subId + ".vtt";
+                storage.uploadBytes(subKey, vttBytes, "text/vtt");
+                CloudVideo.SubtitleTrack track = new CloudVideo.SubtitleTrack();
+                track.setId(subId);
+                track.setLabel(subLabel);
+                track.setLanguage("und");
+                track.setObjectKey(subKey);
+                uploadedSubs.add(track);
+            }
+        }
+
+        CloudVideo v = new CloudVideo();
+        v.setTitle(title.isBlank() ? original : title.trim());
+        v.setDescription(description);
+        v.setOriginalFilename(original);
+        v.setObjectKey(key);
+        v.setThumbnailKey(thumbKey);
+        v.setContentType(type);
+        v.setSize(file.getSize());
+        v.setCategory(category);
+        v.setAddedAt(Instant.now());
+        v.setSubtitles(uploadedSubs);
+
+        try {
+            return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", repository.save(v).getId(), "message", "Uploaded"));
+        } catch (Exception e) {
+            storage.delete(key);
+            storage.delete(thumbKey);
+            for (CloudVideo.SubtitleTrack sub : uploadedSubs) storage.delete(sub.getObjectKey());
+            throw e;
+        }
     }
+
     @GetMapping("/auth/verify")
-    public Map<String,Boolean> verifyOwner(@RequestHeader(value="X-MediaVault-Admin-Key",required=false) String supplied) {
+    public Map<String, Boolean> verifyOwner(@RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied) {
         requireOwner(supplied);
-        return Map.of("authenticated",true);
+        return Map.of("authenticated", true);
     }
+
     @GetMapping("/{id}/thumbnail")
     public ResponseEntity<byte[]> thumbnail(@PathVariable String id) {
-        CloudVideo v=repository.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         if (v.getThumbnailKey() != null && !v.getThumbnailKey().isBlank()) {
             return ResponseEntity.status(HttpStatus.FOUND)
                     .location(URI.create(storage.signedPlaybackUrl(v.getThumbnailKey(), "image/jpeg")))
@@ -102,16 +167,326 @@ public class CloudVideoController {
                 .cacheControl(CacheControl.maxAge(15, TimeUnit.MINUTES).cachePublic())
                 .body(jpeg);
     }
+
     @GetMapping("/{id}/playback")
-    public Map<String,String> playback(@PathVariable String id) {
-        CloudVideo v=repository.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        return Map.of("action","PLAY_ORIGINAL","streamUrl",storage.signedPlaybackUrl(v.getObjectKey(),v.getContentType()));
+    public Map<String, Object> playback(@PathVariable String id) {
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (!v.isTracksProbed()) {
+            v = probeAndExtractEmbeddedTracks(v);
+        }
+        String videoId = v.getId();
+        List<Map<String, Object>> subtitlePayload = v.getSubtitles().stream()
+                .map(s -> Map.<String, Object>of(
+                        "id", s.getId(),
+                        "label", s.getLabel() == null || s.getLabel().isBlank() ? "Subtitles" : s.getLabel(),
+                        "language", s.getLanguage() == null ? "und" : s.getLanguage(),
+                        "url", "/api/videos/" + videoId + "/subtitles/" + s.getId()
+                ))
+                .toList();
+        List<Map<String, Object>> audioPayload = v.getAudioTracks().stream()
+                .map(a -> Map.<String, Object>of(
+                        "streamIndex", a.getStreamIndex(),
+                        "codec", a.getCodec() == null ? "audio" : a.getCodec(),
+                        "language", a.getLanguage() == null ? "und" : a.getLanguage(),
+                        "title", a.getTitle() == null ? "" : a.getTitle(),
+                        "defaultTrack", a.isDefaultTrack(),
+                        "url", "/api/videos/" + videoId + "/audio/" + a.getStreamIndex()
+                ))
+                .toList();
+        return Map.of(
+                "action", "PLAY_ORIGINAL",
+                "streamUrl", storage.signedPlaybackUrl(v.getObjectKey(), v.getContentType()),
+                "subtitles", subtitlePayload,
+                "audioTracks", audioPayload
+        );
     }
+
+    @PostMapping(value = "/{id}/subtitles", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> uploadSubtitle(
+            @PathVariable String id,
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(defaultValue = "") String label,
+            @RequestParam(defaultValue = "und") String language) throws Exception {
+        requireOwner(supplied);
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (file.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a .vtt or .srt subtitle file.");
+        if (file.getSize() > 10L * 1024 * 1024) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Subtitle file is limited to 10 MB.");
+        }
+        String orig = file.getOriginalFilename() == null ? "Subtitles" : file.getOriginalFilename();
+        String finalLabel = label.isBlank() ? orig.replaceFirst("\\.[^.]+$", "").trim() : label.trim();
+        if (finalLabel.isEmpty()) finalLabel = "Subtitles";
+        String finalLang = language.isBlank() ? "und" : language.trim().toLowerCase(Locale.ROOT);
+
+        byte[] vttBytes = convertToVttBytes(file.getBytes());
+        String subId = UUID.randomUUID().toString().substring(0, 8);
+        String subKey = "subtitles/" + v.getId() + "/" + subId + ".vtt";
+        storage.uploadBytes(subKey, vttBytes, "text/vtt");
+
+        CloudVideo.SubtitleTrack track = new CloudVideo.SubtitleTrack();
+        track.setId(subId);
+        track.setLabel(finalLabel);
+        track.setLanguage(finalLang);
+        track.setObjectKey(subKey);
+        v.getSubtitles().add(track);
+        try {
+            repository.save(v);
+        } catch (Exception e) {
+            storage.delete(subKey);
+            throw e;
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
+                "id", subId,
+                "label", finalLabel,
+                "language", finalLang,
+                "url", "/api/videos/" + v.getId() + "/subtitles/" + subId
+        ));
+    }
+
+    @GetMapping("/{id}/subtitles/{subId}")
+    public ResponseEntity<byte[]> getSubtitle(@PathVariable String id, @PathVariable String subId) {
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        CloudVideo.SubtitleTrack sub = v.getSubtitles().stream()
+                .filter(s -> subId.equals(s.getId()))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        byte[] bytes = storage.downloadBytes(sub.getObjectKey());
+        return ResponseEntity.ok()
+                .contentType(VTT_MEDIA_TYPE)
+                .cacheControl(CacheControl.maxAge(1, TimeUnit.HOURS).cachePublic())
+                .body(bytes);
+    }
+
+    @DeleteMapping("/{id}/subtitles/{subId}")
+    public ResponseEntity<Void> deleteSubtitle(
+            @PathVariable String id,
+            @PathVariable String subId,
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied) {
+        requireOwner(supplied);
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        CloudVideo.SubtitleTrack target = v.getSubtitles().stream()
+                .filter(s -> subId.equals(s.getId()))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        storage.delete(target.getObjectKey());
+        v.getSubtitles().removeIf(s -> subId.equals(s.getId()));
+        repository.save(v);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/{id}/audio/{streamIndex}")
+    public ResponseEntity<Void> getAudioTrack(@PathVariable String id, @PathVariable int streamIndex) {
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (!v.isTracksProbed()) {
+            v = probeAndExtractEmbeddedTracks(v);
+        }
+        String cachedKey = ensureAudioTrackCached(v, streamIndex);
+        if (cachedKey == null || cachedKey.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Audio track unavailable.");
+        }
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create(storage.signedPlaybackUrl(cachedKey, "audio/mp4")))
+                .cacheControl(CacheControl.maxAge(15, TimeUnit.MINUTES).cachePublic())
+                .build();
+    }
+
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable String id,@RequestHeader(value="X-MediaVault-Admin-Key",required=false) String supplied) {
-        requireOwner(supplied); CloudVideo v=repository.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        storage.delete(v.getObjectKey()); storage.delete(v.getThumbnailKey()); repository.delete(v); return ResponseEntity.noContent().build();
+    public ResponseEntity<Void> delete(@PathVariable String id, @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied) {
+        requireOwner(supplied);
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        storage.delete(v.getObjectKey());
+        storage.delete(v.getThumbnailKey());
+        if (v.getSubtitles() != null) {
+            for (CloudVideo.SubtitleTrack sub : v.getSubtitles()) {
+                storage.delete(sub.getObjectKey());
+            }
+        }
+        if (v.getAudioTracks() != null) {
+            for (CloudVideo.AudioTrack audio : v.getAudioTracks()) {
+                storage.delete(audio.getCachedObjectKey());
+            }
+        }
+        repository.delete(v);
+        return ResponseEntity.noContent().build();
     }
+
+    private synchronized CloudVideo probeAndExtractEmbeddedTracks(CloudVideo v) {
+        CloudVideo fresh = repository.findById(v.getId()).orElse(v);
+        if (fresh.isTracksProbed()) return fresh;
+
+        String videoUrl = storage.signedPlaybackUrl(fresh.getObjectKey(), fresh.getContentType());
+        Process probe = null;
+        try {
+            probe = new ProcessBuilder(
+                    "ffprobe", "-v", "error",
+                    "-show_entries", "stream=index,codec_type,codec_name:stream_tags=language,title:stream_disposition=default",
+                    "-of", "json", videoUrl
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+
+            byte[] outBytes;
+            try (InputStream is = probe.getInputStream()) {
+                outBytes = is.readAllBytes();
+            }
+            if (!probe.waitFor(15, TimeUnit.SECONDS) || probe.exitValue() != 0) {
+                return fresh;
+            }
+
+            JsonNode streams = objectMapper.readTree(outBytes).path("streams");
+            if (!streams.isArray()) {
+                fresh.setTracksProbed(true);
+                return repository.save(fresh);
+            }
+
+            List<CloudVideo.AudioTrack> foundAudio = new ArrayList<>();
+            int audioNum = 1;
+            int extractedSubs = 0;
+
+            for (JsonNode s : streams) {
+                String type = s.path("codec_type").asText("");
+                int idx = s.path("index").asInt(-1);
+                String codec = s.path("codec_name").asText("unknown");
+                JsonNode tags = s.path("tags");
+                String lang = tags.path("language").asText("und");
+                String title = tags.path("title").asText("");
+                boolean isDefault = s.path("disposition").path("default").asInt(0) == 1;
+
+                if ("audio".equals(type) && idx >= 0) {
+                    CloudVideo.AudioTrack a = new CloudVideo.AudioTrack();
+                    a.setStreamIndex(idx);
+                    a.setCodec(codec);
+                    a.setLanguage(lang.isBlank() ? "und" : lang);
+                    a.setTitle(title.isBlank() ? ("Track " + audioNum) : title);
+                    a.setDefaultTrack(isDefault);
+                    foundAudio.add(a);
+                    audioNum++;
+                } else if ("subtitle".equals(type) && idx >= 0 && extractedSubs < 6
+                        && TEXT_SUBTITLE_CODECS.contains(codec.toLowerCase(Locale.ROOT))) {
+                    boolean alreadyExists = fresh.getSubtitles().stream()
+                            .anyMatch(existing -> Integer.valueOf(idx).equals(existing.getSourceStreamIndex()));
+                    if (!alreadyExists) {
+                        byte[] vtt = extractEmbeddedSubtitleVtt(videoUrl, idx);
+                        if (vtt != null && vtt.length > 10) {
+                            String subId = "emb-" + idx;
+                            String subKey = "subtitles/" + fresh.getId() + "/" + subId + ".vtt";
+                            storage.uploadBytes(subKey, vtt, "text/vtt");
+                            CloudVideo.SubtitleTrack sub = new CloudVideo.SubtitleTrack();
+                            sub.setId(subId);
+                            String subLabel = !title.isBlank() ? title
+                                    : (!lang.isBlank() && !"und".equalsIgnoreCase(lang) ? lang.toUpperCase(Locale.ROOT) : "Subtitle " + (extractedSubs + 1));
+                            sub.setLabel(subLabel);
+                            sub.setLanguage(lang.isBlank() ? "und" : lang);
+                            sub.setObjectKey(subKey);
+                            sub.setSourceStreamIndex(idx);
+                            fresh.getSubtitles().add(sub);
+                            extractedSubs++;
+                        }
+                    }
+                }
+            }
+
+            if (!foundAudio.isEmpty() && foundAudio.stream().noneMatch(CloudVideo.AudioTrack::isDefaultTrack)) {
+                foundAudio.get(0).setDefaultTrack(true);
+            }
+            fresh.setAudioTracks(foundAudio);
+            fresh.setTracksProbed(true);
+            return repository.save(fresh);
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            return fresh;
+        } finally {
+            if (probe != null) probe.destroyForcibly();
+        }
+    }
+
+    private byte[] extractEmbeddedSubtitleVtt(String videoUrl, int streamIndex) {
+        Process proc = null;
+        try {
+            proc = new ProcessBuilder(
+                    "ffmpeg", "-hide_banner", "-loglevel", "error",
+                    "-i", videoUrl,
+                    "-map", "0:" + streamIndex,
+                    "-f", "webvtt", "pipe:1"
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            byte[] bytes;
+            try (InputStream is = proc.getInputStream()) {
+                bytes = is.readAllBytes();
+            }
+            if (!proc.waitFor(20, TimeUnit.SECONDS) || proc.exitValue() != 0) {
+                return null;
+            }
+            return bytes;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            if (proc != null) proc.destroyForcibly();
+        }
+    }
+
+    private synchronized String ensureAudioTrackCached(CloudVideo v, int streamIndex) {
+        CloudVideo fresh = repository.findById(v.getId()).orElse(v);
+        CloudVideo.AudioTrack track = fresh.getAudioTracks().stream()
+                .filter(a -> a.getStreamIndex() == streamIndex)
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Audio track not found."));
+
+        if (track.getCachedObjectKey() != null && !track.getCachedObjectKey().isBlank()) {
+            return track.getCachedObjectKey();
+        }
+
+        String videoUrl = storage.signedPlaybackUrl(fresh.getObjectKey(), fresh.getContentType());
+        Path tmp = null;
+        Process proc = null;
+        try {
+            tmp = Files.createTempFile("mv-audio-", ".m4a");
+            boolean isAac = "aac".equalsIgnoreCase(track.getCodec());
+            List<String> cmd = new ArrayList<>(List.of(
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", videoUrl,
+                    "-map", "0:" + streamIndex,
+                    "-vn"
+            ));
+            if (isAac) {
+                cmd.addAll(List.of("-c:a", "copy"));
+            } else {
+                cmd.addAll(List.of("-c:a", "aac", "-b:a", "128k", "-ac", "2"));
+            }
+            cmd.addAll(List.of("-movflags", "+faststart", tmp.toString()));
+
+            proc = new ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if (!proc.waitFor(90, TimeUnit.SECONDS) || proc.exitValue() != 0 || Files.size(tmp) == 0) {
+                return null;
+            }
+
+            String audioKey = "audio/" + fresh.getId() + "/track_" + streamIndex + ".m4a";
+            storage.uploadFile(audioKey, tmp, "audio/mp4");
+            track.setCachedObjectKey(audioKey);
+            repository.save(fresh);
+            return audioKey;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            if (proc != null) proc.destroyForcibly();
+            if (tmp != null) {
+                try { Files.deleteIfExists(tmp); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private byte[] convertToVttBytes(byte[] rawBytes) {
+        String text = new String(rawBytes, StandardCharsets.UTF_8)
+                .replace("\uFEFF", "")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n");
+        if (text.trim().startsWith("WEBVTT")) {
+            return text.getBytes(StandardCharsets.UTF_8);
+        }
+        String converted = "WEBVTT\n\n" + SRT_TIMESTAMP.matcher(text).replaceAll("$1.$2");
+        return converted.getBytes(StandardCharsets.UTF_8);
+    }
+
     private synchronized byte[] generateAndCacheThumbnail(CloudVideo v) {
         CloudVideo fresh = repository.findById(v.getId()).orElse(v);
         if (fresh.getThumbnailKey() != null && !fresh.getThumbnailKey().isBlank()) {
@@ -129,11 +504,12 @@ public class CloudVideoController {
                 fresh.setThumbnailKey(thumbKey);
                 repository.save(fresh);
             } catch (Exception ignored) {
-                // Still return the generated JPEG even if caching fails
+                // Still return generated JPEG even if caching fails
             }
         }
         return jpeg;
     }
+
     private byte[] extractFrameWithFfmpeg(String videoUrl, String seekSeconds) {
         Process process = null;
         try {
@@ -158,11 +534,12 @@ public class CloudVideoController {
             if (process != null) process.destroyForcibly();
         }
     }
+
     private String resolveContentType(String suppliedType, String filename) {
         if (suppliedType != null && !suppliedType.isBlank() && !"application/octet-stream".equalsIgnoreCase(suppliedType)) {
             return suppliedType;
         }
-        String lower = filename == null ? "" : filename.toLowerCase(java.util.Locale.ROOT);
+        String lower = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".mp4")) return "video/mp4";
         if (lower.endsWith(".webm")) return "video/webm";
         if (lower.endsWith(".mov")) return "video/quicktime";
@@ -171,19 +548,20 @@ public class CloudVideoController {
         if (lower.endsWith(".avi")) return "video/x-msvideo";
         return "application/octet-stream";
     }
-    private void requireOwner(String supplied) {
-    String configuredKey = adminKey == null ? "" : adminKey.trim();
-    String suppliedKey = supplied == null ? "" : supplied.trim();
 
-    if (configuredKey.isBlank()
-            || suppliedKey.isBlank()
-            || !java.security.MessageDigest.isEqual(
-                    configuredKey.getBytes(StandardCharsets.UTF_8),
-                    suppliedKey.getBytes(StandardCharsets.UTF_8))) {
-        throw new ResponseStatusException(
-                HttpStatus.UNAUTHORIZED,
-                "Owner authentication required."
-        );
+    private void requireOwner(String supplied) {
+        String configuredKey = adminKey == null ? "" : adminKey.trim();
+        String suppliedKey = supplied == null ? "" : supplied.trim();
+
+        if (configuredKey.isBlank()
+                || suppliedKey.isBlank()
+                || !java.security.MessageDigest.isEqual(
+                        configuredKey.getBytes(StandardCharsets.UTF_8),
+                        suppliedKey.getBytes(StandardCharsets.UTF_8))) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Owner authentication required."
+            );
+        }
     }
-}
 }

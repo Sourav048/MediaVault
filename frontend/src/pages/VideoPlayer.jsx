@@ -6,6 +6,10 @@ import {
   getPlaybackInfo,
   startHlsPlayback,
   deleteHlsSession,
+  isCloudId,
+  resolveCloudUrl,
+  uploadVideoSubtitle,
+  deleteVideoSubtitle,
 } from "../services/api";
 
 function formatTime(seconds) {
@@ -42,6 +46,35 @@ function getResolutionLabel(width, height) {
   if (shortSide >= 480) return "480p";
   if (shortSide >= 360) return "360p";
   return `${shortSide}p`;
+}
+
+function formatLanguageName(code) {
+  if (!code || code === "und" || code === "unknown") return "";
+  try {
+    const dn = new Intl.DisplayNames(["en"], { type: "language" });
+    return dn.of(code) || code.toUpperCase();
+  } catch {
+    return String(code).toUpperCase();
+  }
+}
+
+function formatAudioLabel(track, index) {
+  const langName = formatLanguageName(track.language);
+  const title = (track.title || "").trim();
+  const base =
+    title && langName && !title.toLowerCase().includes(langName.toLowerCase())
+      ? `${langName} · ${title}`
+      : title || langName || `Audio ${index + 1}`;
+  return track.codec && track.codec !== "audio" ? `${base} (${track.codec})` : base;
+}
+
+function formatSubtitleLabel(track, index) {
+  const langName = formatLanguageName(track.language);
+  const title = (track.label || track.name || "").trim();
+  if (title && langName && !title.toLowerCase().includes(langName.toLowerCase())) {
+    return `${title} (${langName})`;
+  }
+  return title || langName || `Subtitle ${index + 1}`;
 }
 
 const SPEED_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -151,12 +184,19 @@ function Icon({ name }) {
           <path d="M8.3 10.8l7.4-4.5M8.3 13.2l7.4 4.5" fill="none" stroke="currentColor" strokeWidth="2" />
         </svg>
       );
+    case "cc":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" strokeWidth="2" />
+          <path d="M10.5 10.2a2.2 2.2 0 1 0 0 3.6M16.5 10.2a2.2 2.2 0 1 0 0 3.6" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      );
     default:
       return null;
   }
 }
 
-function VideoPlayer({ videos = [] }) {
+function VideoPlayer({ videos = [], isOwner = false }) {
   const { id } = useParams();
   const navigate = useNavigate();
 
@@ -172,13 +212,20 @@ function VideoPlayer({ videos = [] }) {
       : null;
 
   const videoRef = useRef(null);
+  const altAudioRef = useRef(null);
   const hlsRef = useRef(null);
   const containerRef = useRef(null);
+  const subInputRef = useRef(null);
   const hideTimerRef = useRef(null);
   const tapTimerRef = useRef(null);
   const lastTapRef = useRef({ time: 0, side: null });
   const feedbackTimerRef = useRef(null);
   const resumeAppliedRef = useRef(false);
+  const subtitleBlobUrlsRef = useRef([]);
+  const usingAltAudioRef = useRef(false);
+  const volumeRef = useRef(1);
+  const mutedRef = useRef(false);
+  const lastActiveSubtitleRef = useRef("");
 
   const [status, setStatus] = useState("Loading video...");
   const [error, setError] = useState("");
@@ -216,6 +263,19 @@ function VideoPlayer({ videos = [] }) {
   // Sleep timer state
   const [sleepOption, setSleepOption] = useState("off");
   const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
+
+  // Audio & Subtitle track state
+  const [cloudSubtitles, setCloudSubtitles] = useState([]);
+  const [hlsSubtitles, setHlsSubtitles] = useState([]);
+  const [activeSubtitle, setActiveSubtitle] = useState("off");
+  const [subUploading, setSubUploading] = useState(false);
+
+  const [cloudAudioTracks, setCloudAudioTracks] = useState([]);
+  const [hlsAudioTracks, setHlsAudioTracks] = useState([]);
+  const [nativeAudioTracks, setNativeAudioTracks] = useState([]);
+  const [activeAudio, setActiveAudio] = useState("default");
+  const [altAudioSrc, setAltAudioSrc] = useState("");
+  const [audioLoading, setAudioLoading] = useState(false);
 
   // Hover scrub preview
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -295,23 +355,38 @@ function VideoPlayer({ videos = [] }) {
 
   const changeVolume = useCallback((value) => {
     const video = videoRef.current;
-    if (!video) return;
-
+    const altAudio = altAudioRef.current;
     const nextVolume = Math.max(0, Math.min(1, Number(value)));
-    video.volume = nextVolume;
+    const nextMuted = nextVolume === 0;
+    volumeRef.current = nextVolume;
+    mutedRef.current = nextMuted;
     setVolume(nextVolume);
+    setMuted(nextMuted);
 
-    video.muted = nextVolume === 0;
-    setMuted(nextVolume === 0);
+    if (usingAltAudioRef.current && altAudio) {
+      if (video) video.muted = true;
+      altAudio.volume = nextVolume;
+      altAudio.muted = nextMuted;
+    } else if (video) {
+      video.volume = nextVolume;
+      video.muted = nextMuted;
+    }
   }, []);
 
   const toggleMute = useCallback(() => {
     const video = videoRef.current;
-    if (!video) return;
+    const altAudio = altAudioRef.current;
+    const nextMuted = !mutedRef.current;
+    mutedRef.current = nextMuted;
+    setMuted(nextMuted);
 
-    video.muted = !video.muted;
-    setMuted(video.muted);
-    showToast(video.muted ? "Muted" : "Sound on");
+    if (usingAltAudioRef.current && altAudio) {
+      if (video) video.muted = true;
+      altAudio.muted = nextMuted;
+    } else if (video) {
+      video.muted = nextMuted;
+    }
+    showToast(nextMuted ? "Muted" : "Sound on");
     resetHideTimer();
   }, [resetHideTimer, showToast]);
 
@@ -529,6 +604,368 @@ function VideoPlayer({ videos = [] }) {
     }, 220);
   };
 
+  const fetchVttBlobUrl = useCallback(async (rawUrl) => {
+    try {
+      const res = await fetch(resolveCloudUrl(rawUrl));
+      if (!res.ok) return "";
+      const text = await res.text();
+      const blob = new Blob([text], { type: "text/vtt" });
+      const blobUrl = URL.createObjectURL(blob);
+      subtitleBlobUrlsRef.current.push(blobUrl);
+      return blobUrl;
+    } catch {
+      return "";
+    }
+  }, []);
+
+  const syncTextTracks = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (hlsRef.current && hlsSubtitles.length > 0) {
+      if (String(activeSubtitle).startsWith("hls:")) {
+        hlsRef.current.subtitleTrack = Number(String(activeSubtitle).slice(4));
+      } else {
+        hlsRef.current.subtitleTrack = -1;
+      }
+    }
+
+    const tracks = video.textTracks;
+    if (!tracks) return;
+    const activeCloudIdx = cloudSubtitles.findIndex((s) => s.id === activeSubtitle);
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
+      if (hlsSubtitles.length === 0 && tracks.length === cloudSubtitles.length) {
+        t.mode = i === activeCloudIdx ? "showing" : "disabled";
+      } else {
+        const activeSubObj = activeCloudIdx >= 0 ? cloudSubtitles[activeCloudIdx] : null;
+        const matches =
+          Boolean(activeSubObj) && t.label === (activeSubObj.label || "Subtitles");
+        t.mode = matches ? "showing" : "disabled";
+      }
+    }
+  }, [activeSubtitle, cloudSubtitles, hlsSubtitles]);
+
+  useEffect(() => {
+    syncTextTracks();
+    const video = videoRef.current;
+    const tracks = video?.textTracks;
+    if (!tracks?.addEventListener) return;
+    tracks.addEventListener("addtrack", syncTextTracks);
+    return () => tracks.removeEventListener("addtrack", syncTextTracks);
+  }, [syncTextTracks]);
+
+  const audioOptions = useMemo(() => {
+    if (hlsAudioTracks.length > 0) {
+      return hlsAudioTracks.map((t, idx) => ({
+        key: `hls:${t.index}`,
+        type: "hls",
+        index: t.index,
+        label: formatAudioLabel({ title: t.name, language: t.lang }, idx),
+      }));
+    }
+    if (nativeAudioTracks.length > 1) {
+      return nativeAudioTracks.map((t, idx) => ({
+        key: `native:${t.index}`,
+        type: "native",
+        index: t.index,
+        label: formatAudioLabel({ title: t.label, language: t.language }, idx),
+      }));
+    }
+    if (cloudAudioTracks.length > 0) {
+      const defaultTrack =
+        cloudAudioTracks.find((t) => t.defaultTrack) || cloudAudioTracks[0];
+      return cloudAudioTracks.map((t, idx) => ({
+        key: `cloud:${t.streamIndex}`,
+        type: "cloud",
+        streamIndex: t.streamIndex,
+        url: t.url,
+        isDefault: t.streamIndex === defaultTrack?.streamIndex,
+        label: formatAudioLabel(t, idx),
+      }));
+    }
+    return [];
+  }, [hlsAudioTracks, nativeAudioTracks, cloudAudioTracks]);
+
+  const subtitleOptions = useMemo(() => {
+    const list = [];
+    if (hlsSubtitles.length > 0) {
+      hlsSubtitles.forEach((s, idx) => {
+        list.push({
+          key: `hls:${s.index}`,
+          type: "hls",
+          index: s.index,
+          label: formatSubtitleLabel({ label: s.name, language: s.lang }, idx),
+          isCloud: false,
+        });
+      });
+    }
+    cloudSubtitles.forEach((s, idx) => {
+      list.push({
+        key: s.id,
+        type: "cloud",
+        id: s.id,
+        label: formatSubtitleLabel(s, idx),
+        isCloud: isCloudId(id),
+      });
+    });
+    return list;
+  }, [hlsSubtitles, cloudSubtitles, id]);
+
+  const activeAudioLabel = useMemo(() => {
+    const found = audioOptions.find((a) => a.key === activeAudio);
+    if (found) return found.label;
+    return audioOptions[0]?.label || "Default";
+  }, [audioOptions, activeAudio]);
+
+  const activeSubtitleLabel = useMemo(() => {
+    if (activeSubtitle === "off") return "Off";
+    const found = subtitleOptions.find((s) => s.key === activeSubtitle);
+    return found ? found.label : "Off";
+  }, [subtitleOptions, activeSubtitle]);
+
+  const selectAudioOption = useCallback(
+    (option) => {
+      const video = videoRef.current;
+      const altAudio = altAudioRef.current;
+      if (!option) return;
+
+      if (option.type === "hls" && hlsRef.current) {
+        hlsRef.current.audioTrack = option.index;
+        setActiveAudio(option.key);
+        showToast(`Audio: ${option.label}`);
+        resetHideTimer();
+        return;
+      }
+
+      if (option.type === "native" && video?.audioTracks) {
+        for (let i = 0; i < video.audioTracks.length; i++) {
+          video.audioTracks[i].enabled = i === option.index;
+        }
+        setActiveAudio(option.key);
+        showToast(`Audio: ${option.label}`);
+        resetHideTimer();
+        return;
+      }
+
+      if (option.type === "cloud") {
+        if (option.isDefault) {
+          usingAltAudioRef.current = false;
+          setAltAudioSrc("");
+          setAudioLoading(false);
+          if (altAudio) {
+            altAudio.pause();
+            altAudio.removeAttribute("src");
+            altAudio.load();
+          }
+          if (video) {
+            video.muted = mutedRef.current;
+            video.volume = volumeRef.current;
+          }
+          setActiveAudio(option.key);
+          showToast(`Audio: ${option.label}`);
+        } else {
+          usingAltAudioRef.current = true;
+          setAudioLoading(true);
+          if (video) {
+            video.muted = true;
+          }
+          setActiveAudio(option.key);
+          setAltAudioSrc(resolveCloudUrl(option.url));
+          showToast(`Loading audio: ${option.label}...`);
+        }
+        resetHideTimer();
+      }
+    },
+    [resetHideTimer, showToast]
+  );
+
+  const selectSubtitleOption = useCallback(
+    (key) => {
+      setActiveSubtitle(key);
+      if (key !== "off") {
+        lastActiveSubtitleRef.current = key;
+        const found = subtitleOptions.find((s) => s.key === key);
+        showToast(`Subtitles: ${found?.label || "On"}`);
+      } else {
+        showToast("Subtitles off");
+      }
+      resetHideTimer();
+    },
+    [resetHideTimer, showToast, subtitleOptions]
+  );
+
+  const toggleSubtitlesShortcut = useCallback(() => {
+    if (subtitleOptions.length === 0) {
+      if (isOwner && isCloudId(id)) {
+        setSettingsOpen(true);
+        setSettingsTab("subtitles");
+        setShowControls(true);
+        clearTimeout(hideTimerRef.current);
+      } else {
+        showToast("No subtitles available");
+      }
+      return;
+    }
+    if (activeSubtitle !== "off") {
+      selectSubtitleOption("off");
+      return;
+    }
+    const target =
+      subtitleOptions.find((s) => s.key === lastActiveSubtitleRef.current)?.key ||
+      subtitleOptions[0].key;
+    selectSubtitleOption(target);
+  }, [activeSubtitle, id, isOwner, selectSubtitleOption, showToast, subtitleOptions]);
+
+  const handleUploadSubtitle = useCallback(
+    async (event) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      setSubUploading(true);
+      try {
+        const created = await uploadVideoSubtitle(id, file);
+        const blobUrl = await fetchVttBlobUrl(created.url);
+        if (!blobUrl) {
+          throw new Error("Could not load uploaded subtitle.");
+        }
+        setCloudSubtitles((prev) => [...prev, { ...created, blobUrl }]);
+        setActiveSubtitle(created.id);
+        lastActiveSubtitleRef.current = created.id;
+        showToast(`Added subtitle: ${created.label}`);
+      } catch (err) {
+        if (err.response?.status === 401) {
+          showToast("Owner access required (401)");
+        } else {
+          showToast(err.response?.data?.message || err.message || "Subtitle upload failed");
+        }
+      } finally {
+        setSubUploading(false);
+      }
+    },
+    [fetchVttBlobUrl, id, showToast]
+  );
+
+  const handleDeleteSubtitle = useCallback(
+    async (subId) => {
+      try {
+        await deleteVideoSubtitle(id, subId);
+        setCloudSubtitles((prev) => {
+          const target = prev.find((s) => s.id === subId);
+          if (target?.blobUrl) {
+            URL.revokeObjectURL(target.blobUrl);
+          }
+          return prev.filter((s) => s.id !== subId);
+        });
+        setActiveSubtitle((prev) => (prev === subId ? "off" : prev));
+        showToast("Subtitle removed");
+      } catch (err) {
+        if (err.response?.status === 401) {
+          showToast("Owner access required (401)");
+        } else {
+          showToast("Could not delete subtitle");
+        }
+      }
+    },
+    [id, showToast]
+  );
+
+  // Sync alternate cloud audio track with <video>
+  useEffect(() => {
+    const video = videoRef.current;
+    const altAudio = altAudioRef.current;
+    if (!video || !altAudio || !altAudioSrc) return;
+
+    const syncTime = () => {
+      if (Math.abs(altAudio.currentTime - video.currentTime) > 0.25) {
+        try {
+          altAudio.currentTime = video.currentTime;
+        } catch {
+          // Ignore seek before metadata ready
+        }
+      }
+    };
+
+    const onAltCanPlay = () => {
+      setAudioLoading(false);
+      altAudio.playbackRate = video.playbackRate || 1;
+      altAudio.volume = volumeRef.current;
+      altAudio.muted = mutedRef.current;
+      syncTime();
+      if (!video.paused) {
+        altAudio.play().catch(console.error);
+      }
+    };
+
+    const onAltError = () => {
+      setAudioLoading(false);
+      showToast("Audio track unavailable");
+    };
+
+    const onVidPlay = () => {
+      syncTime();
+      altAudio.playbackRate = video.playbackRate || 1;
+      altAudio.play().catch(console.error);
+    };
+
+    const onVidPause = () => {
+      altAudio.pause();
+    };
+
+    const onVidSeeking = () => {
+      syncTime();
+    };
+
+    const onVidRate = () => {
+      altAudio.playbackRate = video.playbackRate || 1;
+    };
+
+    const onVidWaiting = () => {
+      altAudio.pause();
+    };
+
+    const onVidPlaying = () => {
+      if (altAudio.paused && altAudio.readyState >= 2) {
+        syncTime();
+        altAudio.play().catch(console.error);
+      }
+    };
+
+    const onVidTimeUpdate = () => {
+      if (!video.paused && altAudio.readyState >= 2 && Math.abs(altAudio.currentTime - video.currentTime) > 0.35) {
+        try {
+          altAudio.currentTime = video.currentTime;
+        } catch {
+          // Ignore drift sync errors during seek
+        }
+      }
+    };
+
+    altAudio.addEventListener("canplay", onAltCanPlay);
+    altAudio.addEventListener("error", onAltError);
+    video.addEventListener("play", onVidPlay);
+    video.addEventListener("pause", onVidPause);
+    video.addEventListener("seeking", onVidSeeking);
+    video.addEventListener("seeked", onVidSeeking);
+    video.addEventListener("ratechange", onVidRate);
+    video.addEventListener("waiting", onVidWaiting);
+    video.addEventListener("playing", onVidPlaying);
+    video.addEventListener("timeupdate", onVidTimeUpdate);
+
+    return () => {
+      altAudio.removeEventListener("canplay", onAltCanPlay);
+      altAudio.removeEventListener("error", onAltError);
+      video.removeEventListener("play", onVidPlay);
+      video.removeEventListener("pause", onVidPause);
+      video.removeEventListener("seeking", onVidSeeking);
+      video.removeEventListener("seeked", onVidSeeking);
+      video.removeEventListener("ratechange", onVidRate);
+      video.removeEventListener("waiting", onVidWaiting);
+      video.removeEventListener("playing", onVidPlaying);
+      video.removeEventListener("timeupdate", onVidTimeUpdate);
+    };
+  }, [altAudioSrc, showToast]);
+
   // Sleep countdown effect
   useEffect(() => {
     if (sleepRemainingSec <= 0) return;
@@ -574,6 +1011,24 @@ function VideoPlayer({ videos = [] }) {
         width: video.videoWidth || 0,
         height: video.videoHeight || 0,
       });
+
+      if (video.audioTracks && video.audioTracks.length > 1) {
+        const list = [];
+        let enabledIdx = 0;
+        for (let i = 0; i < video.audioTracks.length; i++) {
+          const at = video.audioTracks[i];
+          if (at.enabled) enabledIdx = i;
+          list.push({
+            index: i,
+            label: at.label || formatLanguageName(at.language) || `Track ${i + 1}`,
+            language: at.language || "und",
+          });
+        }
+        setNativeAudioTracks(list);
+        setActiveAudio(`native:${enabledIdx}`);
+      }
+
+      syncTextTracks();
 
       if (!resumeAppliedRef.current && dur > 20) {
         resumeAppliedRef.current = true;
@@ -675,7 +1130,7 @@ function VideoPlayer({ videos = [] }) {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
     };
-  }, [id, scheduleHide, sleepOption]);
+  }, [id, scheduleHide, sleepOption, syncTextTracks]);
 
   // Desktop keyboard shortcuts
   useEffect(() => {
@@ -733,6 +1188,9 @@ function VideoPlayer({ videos = [] }) {
         case "z":
           cycleFitMode();
           break;
+        case "c":
+          toggleSubtitlesShortcut();
+          break;
         case ">": {
           const idx = SPEED_RATES.indexOf(speed);
           if (idx >= 0 && idx < SPEED_RATES.length - 1) {
@@ -764,6 +1222,7 @@ function VideoPlayer({ videos = [] }) {
     toggleFullscreen,
     togglePiP,
     cycleFitMode,
+    toggleSubtitlesShortcut,
     changeSpeed,
   ]);
 
@@ -790,11 +1249,21 @@ function VideoPlayer({ videos = [] }) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      if (altAudioRef.current) {
+        altAudioRef.current.pause();
+        altAudioRef.current.removeAttribute("src");
+        altAudioRef.current.load();
+      }
       if (videoRef.current) {
         videoRef.current.pause();
         videoRef.current.removeAttribute("src");
         videoRef.current.load();
+        videoRef.current.muted = mutedRef.current;
+        videoRef.current.volume = volumeRef.current;
       }
+      usingAltAudioRef.current = false;
+      subtitleBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      subtitleBlobUrlsRef.current = [];
     };
 
     const waitForPlaylist = async (url) => {
@@ -822,9 +1291,40 @@ function VideoPlayer({ videos = [] }) {
         setSelectedLevel(-1);
         setNativeSize({ width: 0, height: 0 });
         setResumedFrom(0);
+        setCloudSubtitles([]);
+        setHlsSubtitles([]);
+        setActiveSubtitle("off");
+        setCloudAudioTracks([]);
+        setHlsAudioTracks([]);
+        setNativeAudioTracks([]);
+        setActiveAudio("default");
+        setAltAudioSrc("");
+        setAudioLoading(false);
+        lastActiveSubtitleRef.current = "";
 
         const playback = await getPlaybackInfo(id);
         if (cancelled) return;
+
+        if (Array.isArray(playback.audioTracks) && playback.audioTracks.length > 0) {
+          setCloudAudioTracks(playback.audioTracks);
+          const def =
+            playback.audioTracks.find((t) => t.defaultTrack) || playback.audioTracks[0];
+          if (def) {
+            setActiveAudio(`cloud:${def.streamIndex}`);
+          }
+        }
+
+        if (Array.isArray(playback.subtitles) && playback.subtitles.length > 0) {
+          Promise.all(
+            playback.subtitles.map(async (sub) => {
+              const blobUrl = await fetchVttBlobUrl(sub.url);
+              return blobUrl ? { ...sub, blobUrl } : null;
+            })
+          ).then((loadedSubs) => {
+            if (cancelled) return;
+            setCloudSubtitles(loadedSubs.filter(Boolean));
+          });
+        }
 
         const baseURL = window.location.origin;
 
@@ -868,8 +1368,54 @@ function VideoPlayer({ videos = [] }) {
             if (cancelled) return;
             setHlsLevels(data?.levels || []);
             setSelectedLevel(-1);
+            if (Array.isArray(data?.audioTracks) && data.audioTracks.length > 0) {
+              setHlsAudioTracks(
+                data.audioTracks.map((t, idx) => ({
+                  index: idx,
+                  name: t.name,
+                  lang: t.lang,
+                }))
+              );
+              setActiveAudio(`hls:${hls.audioTrack >= 0 ? hls.audioTrack : 0}`);
+            }
+            if (Array.isArray(data?.subtitleTracks) && data.subtitleTracks.length > 0) {
+              setHlsSubtitles(
+                data.subtitleTracks.map((s, idx) => ({
+                  index: idx,
+                  name: s.name,
+                  lang: s.lang,
+                }))
+              );
+            }
             setStatus("Playing HLS stream");
             video.play().catch(console.error);
+          });
+
+          hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_, data) => {
+            if (cancelled) return;
+            const list = data?.audioTracks || [];
+            setHlsAudioTracks(
+              list.map((t, idx) => ({
+                index: idx,
+                name: t.name,
+                lang: t.lang,
+              }))
+            );
+            if (list.length > 0 && hls.audioTrack >= 0) {
+              setActiveAudio(`hls:${hls.audioTrack}`);
+            }
+          });
+
+          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
+            if (cancelled) return;
+            const list = data?.subtitleTracks || [];
+            setHlsSubtitles(
+              list.map((s, idx) => ({
+                index: idx,
+                name: s.name,
+                lang: s.lang,
+              }))
+            );
           });
 
           hls.on(Hls.Events.ERROR, (_, data) => {
@@ -916,7 +1462,7 @@ function VideoPlayer({ videos = [] }) {
       destroyPlayer();
       stopSession();
     };
-  }, [id]);
+  }, [id, fetchVttBlobUrl]);
 
   const progress = duration ? (currentTime / duration) * 100 : 0;
   const bufferedProgress = duration
@@ -986,6 +1532,23 @@ function VideoPlayer({ videos = [] }) {
           loop={loop}
           className={`video-fit-${fitMode}`}
           onClick={togglePlay}
+        >
+          {cloudSubtitles.map((sub) => (
+            <track
+              key={sub.id}
+              kind="subtitles"
+              label={sub.label || "Subtitles"}
+              srcLang={sub.language || "und"}
+              src={sub.blobUrl}
+            />
+          ))}
+        </video>
+
+        <audio
+          ref={altAudioRef}
+          src={altAudioSrc || undefined}
+          preload="auto"
+          style={{ display: "none" }}
         />
 
         {feedbackToast && (
@@ -994,9 +1557,9 @@ function VideoPlayer({ videos = [] }) {
           </div>
         )}
 
-        {buffering && playing && (
+        {(audioLoading || (buffering && playing)) && (
           <div className="player-buffering" aria-label="Buffering">
-            Buffering...
+            {audioLoading ? "Loading audio track..." : "Buffering..."}
           </div>
         )}
 
@@ -1033,6 +1596,7 @@ function VideoPlayer({ videos = [] }) {
           <div className="stats-hud">
             <div><strong>Resolution:</strong> {nativeSize.width ? `${nativeSize.width}×${nativeSize.height} (${resolutionLabel})` : "Detecting..."}</div>
             <div><strong>Stream:</strong> {playbackMode || "Standard"}</div>
+            <div><strong>Audio / Sub:</strong> {activeAudioLabel} · {activeSubtitleLabel}</div>
             <div><strong>Speed / Fit:</strong> {speed}x · {fitMode}</div>
             {videoMeta?.size > 0 && <div><strong>File Size:</strong> {formatBytes(videoMeta.size)}</div>}
             <div><strong>Buffer:</strong> {Math.round(bufferedProgress)}%</div>
@@ -1232,6 +1796,19 @@ function VideoPlayer({ videos = [] }) {
                 </div>
 
                 <div className="control-group control-right">
+                  {(subtitleOptions.length > 0 || (isOwner && isCloudId(id))) && (
+                    <button
+                      type="button"
+                      className={`pill-control cc-control ${activeSubtitle !== "off" ? "active" : ""}`}
+                      onClick={toggleSubtitlesShortcut}
+                      title="Subtitles / Captions (C)"
+                      aria-label="Toggle subtitles"
+                    >
+                      <Icon name="cc" />
+                      <span>CC</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className={`pill-control ${fitMode !== "contain" ? "active" : ""}`}
@@ -1252,7 +1829,7 @@ function VideoPlayer({ videos = [] }) {
                         setShowControls(true);
                         clearTimeout(hideTimerRef.current);
                       }}
-                      title="Quality, Speed & Player Options"
+                      title="Quality, Audio, Subtitles & Player Options"
                       aria-label="Player settings"
                       aria-expanded={settingsOpen}
                     >
@@ -1267,6 +1844,24 @@ function VideoPlayer({ videos = [] }) {
                         {settingsTab === "main" && (
                           <>
                             <span className="speed-heading">PLAYER OPTIONS</span>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={() => setSettingsTab("audio")}
+                            >
+                              <span>Audio Track</span>
+                              <span className="settings-val">{activeAudioLabel} ›</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={() => setSettingsTab("subtitles")}
+                            >
+                              <span>Subtitles</span>
+                              <span className="settings-val">{activeSubtitleLabel} ›</span>
+                            </button>
 
                             <button
                               type="button"
@@ -1328,6 +1923,126 @@ function VideoPlayer({ videos = [] }) {
                               <span>Stream Stats</span>
                               <span className="settings-val">{showStats ? "On" : "Off"}</span>
                             </button>
+                          </>
+                        )}
+
+                        {settingsTab === "audio" && (
+                          <>
+                            <button
+                              type="button"
+                              className="settings-back"
+                              onClick={() => setSettingsTab("main")}
+                            >
+                              ‹ Audio Track
+                            </button>
+                            {audioOptions.length > 0 ? (
+                              <>
+                                {audioOptions.map((opt) => (
+                                  <button
+                                    type="button"
+                                    key={opt.key}
+                                    className={`speed-option ${activeAudio === opt.key ? "selected" : ""}`}
+                                    onClick={() => {
+                                      selectAudioOption(opt);
+                                      setSettingsOpen(false);
+                                    }}
+                                  >
+                                    <span className="track-option-label">{opt.label}</span>
+                                    {activeAudio === opt.key && <span className="speed-check">✓</span>}
+                                  </button>
+                                ))}
+                                {audioLoading && (
+                                  <div className="settings-info-block">
+                                    <p>Extracting &amp; syncing audio track...</p>
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <div className="settings-info-block">
+                                <div className="speed-option selected">
+                                  <span>Default Audio</span>
+                                  <span className="speed-check">✓</span>
+                                </div>
+                                <p>No alternate audio tracks detected in this file.</p>
+                              </div>
+                            )}
+                          </>
+                        )}
+
+                        {settingsTab === "subtitles" && (
+                          <>
+                            <button
+                              type="button"
+                              className="settings-back"
+                              onClick={() => setSettingsTab("main")}
+                            >
+                              ‹ Subtitles
+                            </button>
+
+                            <button
+                              type="button"
+                              className={`speed-option ${activeSubtitle === "off" ? "selected" : ""}`}
+                              onClick={() => {
+                                selectSubtitleOption("off");
+                                setSettingsOpen(false);
+                              }}
+                            >
+                              <span>Off</span>
+                              {activeSubtitle === "off" && <span className="speed-check">✓</span>}
+                            </button>
+
+                            {subtitleOptions.map((sub) => (
+                              <div key={sub.key} className="sub-option-row">
+                                <button
+                                  type="button"
+                                  className={`speed-option ${activeSubtitle === sub.key ? "selected" : ""}`}
+                                  onClick={() => {
+                                    selectSubtitleOption(sub.key);
+                                    setSettingsOpen(false);
+                                  }}
+                                >
+                                  <span className="track-option-label">{sub.label}</span>
+                                  {activeSubtitle === sub.key && <span className="speed-check">✓</span>}
+                                </button>
+                                {isOwner && sub.isCloud && (
+                                  <button
+                                    type="button"
+                                    className="sub-delete-btn"
+                                    title={`Delete ${sub.label}`}
+                                    aria-label={`Delete ${sub.label}`}
+                                    onClick={() => handleDeleteSubtitle(sub.id)}
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+
+                            {subtitleOptions.length === 0 && (
+                              <div className="settings-info-block">
+                                <p>No subtitle tracks found for this video.</p>
+                              </div>
+                            )}
+
+                            {isOwner && isCloudId(id) && (
+                              <div className="sub-upload-wrap">
+                                <input
+                                  ref={subInputRef}
+                                  type="file"
+                                  accept=".vtt,.srt,text/vtt,application/x-subrip"
+                                  hidden
+                                  onChange={handleUploadSubtitle}
+                                />
+                                <button
+                                  type="button"
+                                  className="sub-upload-btn"
+                                  disabled={subUploading}
+                                  onClick={() => subInputRef.current?.click()}
+                                >
+                                  {subUploading ? "Uploading..." : "+ Add .srt / .vtt"}
+                                </button>
+                              </div>
+                            )}
                           </>
                         )}
 
@@ -1540,7 +2255,7 @@ function VideoPlayer({ videos = [] }) {
 
       <div className="cinema-footer">
         <span>
-          Desktop: Space/K Play · ←/→ Seek · 0-9 Jump · ↑/↓ Vol · Z Fit · T Theater · P PiP · F Fullscreen · &lt;/&gt; Speed
+          Desktop: Space/K Play · ←/→ Seek · 0-9 Jump · ↑/↓ Vol · C Captions · Z Fit · T Theater · P PiP · F Fullscreen · &lt;/&gt; Speed
         </span>
         <span>
           Mobile: Tap for controls · Double-tap sides ±10s · Lock button prevents accidental taps

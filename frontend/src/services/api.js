@@ -2,8 +2,15 @@
 
 const api = axios.create({ baseURL: `${import.meta.env.VITE_API_URL}/api`, });
 const cloudApi = axios.create({ baseURL: import.meta.env.VITE_CLOUD_API_URL || "" });
-const isCloudId = (id) => String(id).startsWith("cloud:");
+export const isCloudId = (id) => String(id).startsWith("cloud:");
 const rawId = (id) => isCloudId(id) ? String(id).slice(6) : id;
+
+export const resolveCloudUrl = (url) => {
+  if (!url) return "";
+  if (/^https?:\/\//i.test(url) || url.startsWith("blob:")) return url;
+  const cloudBase = (import.meta.env.VITE_CLOUD_API_URL || "").replace(/\/$/, "");
+  return cloudBase ? `${cloudBase}${url.startsWith("/") ? "" : "/"}${url}` : url;
+};
 
 const getAdminConfig = () => {
   const key = (localStorage.getItem("mediavault_admin_key") || "").trim();
@@ -65,7 +72,7 @@ export const getThumbnailUrl = (video) => {
   return `/api/videos/${video.id}/thumbnail`;
 };
 
-export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnailBlob = null) => {
+export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnailBlob = null, subtitleFiles = []) => {
   if (!import.meta.env.VITE_CLOUD_API_URL) {
     throw new Error("Cloud API is not configured. Set VITE_CLOUD_API_URL in the frontend deployment.");
   }
@@ -73,6 +80,11 @@ export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnai
   form.append("file", file);
   if (thumbnailBlob) {
     form.append("thumbnail", thumbnailBlob, "thumbnail.jpg");
+  }
+  if (Array.isArray(subtitleFiles)) {
+    subtitleFiles.forEach((sub) => {
+      if (sub) form.append("subtitles", sub);
+    });
   }
   form.append("title", metadata.title || file.name);
   form.append("description", metadata.description || "");
@@ -83,6 +95,22 @@ export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnai
       if (onProgress && event.total) onProgress(Math.round((event.loaded * 100) / event.total));
     },
   })).data;
+};
+
+export const uploadVideoSubtitle = async (id, file, label = "", language = "und") => {
+  if (!isCloudId(id)) {
+    throw new Error("Uploading subtitles is supported for cloud videos.");
+  }
+  const form = new FormData();
+  form.append("file", file);
+  if (label) form.append("label", label);
+  if (language) form.append("language", language);
+  return (await cloudApi.post(`/api/videos/${rawId(id)}/subtitles`, form, getAdminConfig())).data;
+};
+
+export const deleteVideoSubtitle = async (id, subId) => {
+  if (!isCloudId(id)) return;
+  await cloudApi.delete(`/api/videos/${rawId(id)}/subtitles/${subId}`, getAdminConfig());
 };
 
 export const deleteVideo = async (id) => {
