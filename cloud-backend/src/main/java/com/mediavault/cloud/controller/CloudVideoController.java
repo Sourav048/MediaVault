@@ -2,7 +2,9 @@ package com.mediavault.cloud.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mediavault.cloud.model.CloudSettings;
 import com.mediavault.cloud.model.CloudVideo;
+import com.mediavault.cloud.repository.CloudSettingsRepository;
 import com.mediavault.cloud.repository.CloudVideoRepository;
 import com.mediavault.cloud.service.B2StorageService;
 import java.io.InputStream;
@@ -31,6 +33,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @RequestMapping("/api/videos")
 public class CloudVideoController {
+    private static final String STORAGE_SETTINGS_ID = "storage";
     private static final Set<String> TEXT_SUBTITLE_CODECS = Set.of(
             "subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"
     );
@@ -38,15 +41,23 @@ public class CloudVideoController {
     private static final MediaType VTT_MEDIA_TYPE = MediaType.parseMediaType("text/vtt;charset=UTF-8");
 
     private final CloudVideoRepository repository;
+    private final CloudSettingsRepository settingsRepository;
     private final B2StorageService storage;
     private final String adminKey;
+    private final long defaultQuotaBytes;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public CloudVideoController(CloudVideoRepository repository, B2StorageService storage,
-            @Value("${mediavault.admin-key}") String adminKey) {
+    public CloudVideoController(
+            CloudVideoRepository repository,
+            CloudSettingsRepository settingsRepository,
+            B2StorageService storage,
+            @Value("${mediavault.admin-key}") String adminKey,
+            @Value("${mediavault.b2.quota-bytes:10000000000}") long defaultQuotaBytes) {
         this.repository = repository;
+        this.settingsRepository = settingsRepository;
         this.storage = storage;
         this.adminKey = adminKey;
+        this.defaultQuotaBytes = defaultQuotaBytes > 0 ? defaultQuotaBytes : 10_000_000_000L;
     }
 
     @GetMapping
@@ -147,6 +158,57 @@ public class CloudVideoController {
     public Map<String, Boolean> verifyOwner(@RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied) {
         requireOwner(supplied);
         return Map.of("authenticated", true);
+    }
+
+    @GetMapping("/storage")
+    public Map<String, Object> storageSummary(
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied) {
+        requireOwner(supplied);
+        return buildStorageSummary();
+    }
+
+    @PostMapping("/storage/quota")
+    public Map<String, Object> updateStorageQuota(
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestBody Map<String, Object> body) {
+        requireOwner(supplied);
+        Object rawGb = body == null ? null : body.get("quotaGb");
+        double quotaGb;
+        try {
+            quotaGb = rawGb instanceof Number n ? n.doubleValue() : Double.parseDouble(String.valueOf(rawGb));
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a valid storage limit in GB.");
+        }
+        if (!Double.isFinite(quotaGb) || quotaGb <= 0 || quotaGb > 100000) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Storage limit must be between 0.1 and 100000 GB.");
+        }
+        long quotaBytes = Math.max(1L, Math.round(quotaGb * 1_000_000_000.0));
+        settingsRepository.save(new CloudSettings(STORAGE_SETTINGS_ID, quotaBytes));
+        return buildStorageSummary();
+    }
+
+    private Map<String, Object> buildStorageSummary() {
+        long quotaBytes = settingsRepository.findById(STORAGE_SETTINGS_ID)
+                .map(CloudSettings::getQuotaBytes)
+                .filter(q -> q > 0)
+                .orElse(defaultQuotaBytes);
+        B2StorageService.BucketStats stats = storage.getBucketStats();
+        long usedBytes = stats.totalBytes();
+        long remainingBytes = Math.max(0L, quotaBytes - usedBytes);
+        double usedPercent = quotaBytes > 0 ? Math.min(100.0, (usedBytes * 100.0) / quotaBytes) : 0.0;
+        long videoCount = repository.count();
+
+        return Map.of(
+                "bucket", storage.getBucketName(),
+                "quotaBytes", quotaBytes,
+                "usedBytes", usedBytes,
+                "remainingBytes", remainingBytes,
+                "videoBytes", stats.videoBytes(),
+                "assetBytes", stats.assetBytes(),
+                "videoCount", videoCount,
+                "objectCount", stats.objectCount(),
+                "usedPercent", Math.round(usedPercent * 10.0) / 10.0
+        );
     }
 
     @GetMapping("/{id}/thumbnail")

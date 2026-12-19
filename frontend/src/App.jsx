@@ -11,10 +11,26 @@ import {
   uploadCloudVideo,
   verifyOwnerKey,
   getThumbnailUrl,
+  getCloudStorageInfo,
+  updateCloudStorageQuota,
 } from "./services/api";
 
 import VideoPlayer from "./pages/VideoPlayer";
 import "./App.css";
+
+function formatCloudBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let scaled = value;
+  let idx = 0;
+  while (scaled >= 1000 && idx < units.length - 1) {
+    scaled /= 1000;
+    idx++;
+  }
+  const decimals = idx >= 3 ? 2 : idx >= 2 ? 1 : 0;
+  return `${scaled.toFixed(decimals)} ${units[idx]}`;
+}
 
 function VideoCard({ video, index, onRemove, isOwner }) {
   const gradients = [
@@ -259,6 +275,32 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
 
+  const [storageInfo, setStorageInfo] = useState(null);
+  const [storageLoading, setStorageLoading] = useState(cloudMode);
+  const [storageError, setStorageError] = useState("");
+  const [editingQuota, setEditingQuota] = useState(false);
+  const [quotaInputGb, setQuotaInputGb] = useState("10");
+  const [savingQuota, setSavingQuota] = useState(false);
+
+  const loadCloudStorage = async () => {
+    if (!cloudMode) return;
+    setStorageLoading(true);
+    setStorageError("");
+    try {
+      const info = await getCloudStorageInfo();
+      setStorageInfo(info);
+      setQuotaInputGb(String(Number((info.quotaBytes / 1_000_000_000).toFixed(2))));
+    } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Invalid owner key. Please unlock management again.");
+        return;
+      }
+      setStorageError(err.response?.data?.message || "Could not load Backblaze B2 storage usage.");
+    } finally {
+      setStorageLoading(false);
+    }
+  };
+
   const loadFolders = async () => {
     try {
       const data = await getAllFolders();
@@ -276,7 +318,29 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   };
 
   useEffect(() => {
-    if (cloudMode) return;
+    if (cloudMode) {
+      let active = true;
+      setStorageLoading(true);
+      getCloudStorageInfo()
+        .then((info) => {
+          if (!active) return;
+          setStorageInfo(info);
+          setQuotaInputGb(String(Number((info.quotaBytes / 1_000_000_000).toFixed(2))));
+          setStorageError("");
+        })
+        .catch((err) => {
+          if (!active) return;
+          if (err.response?.status === 401) {
+            onAuthError("Invalid owner key. Please unlock management again.");
+            return;
+          }
+          setStorageError(err.response?.data?.message || "Could not load Backblaze B2 storage usage.");
+        })
+        .finally(() => {
+          if (active) setStorageLoading(false);
+        });
+      return () => { active = false; };
+    }
     let active = true;
     getAllFolders()
       .then(data => { if (active) setFolders(data); })
@@ -288,6 +352,31 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [cloudMode]);
+
+  const handleSaveQuota = async (e) => {
+    e.preventDefault();
+    const parsed = Number(quotaInputGb);
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100000) {
+      setStorageError("Enter a valid storage limit between 0.1 and 100000 GB.");
+      return;
+    }
+    setSavingQuota(true);
+    setStorageError("");
+    try {
+      const updated = await updateCloudStorageQuota(parsed);
+      setStorageInfo(updated);
+      setQuotaInputGb(String(Number((updated.quotaBytes / 1_000_000_000).toFixed(2))));
+      setEditingQuota(false);
+    } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Owner key was rejected (401). Please unlock again.");
+        return;
+      }
+      setStorageError(err.response?.data?.message || "Could not update storage limit.");
+    } finally {
+      setSavingQuota(false);
+    }
+  };
 
   const handleAddFolder = async (e) => {
     e.preventDefault();
@@ -403,7 +492,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     } finally {
       if (completed > 0) {
         try {
-          await onScanComplete();
+          await Promise.all([onScanComplete(), loadCloudStorage()]);
         } catch {
           setError("Some videos uploaded, but the library could not refresh. Reload the page to see them.");
         }
@@ -433,6 +522,15 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     }
   };
 
+  const selectedTotalBytes =
+    uploadFiles.reduce((sum, file) => sum + file.size, 0) +
+    subtitleFiles.reduce((sum, file) => sum + file.size, 0);
+  const exceedsRemaining = Boolean(
+    storageInfo && selectedTotalBytes > 0 && selectedTotalBytes > storageInfo.remainingBytes
+  );
+  const usedPercent = storageInfo ? Math.min(100, Math.max(0, storageInfo.usedPercent || 0)) : 0;
+  const barTone = usedPercent >= 95 ? "critical" : usedPercent >= 80 ? "warn" : "ok";
+
   return (
     <section className="library-manager">
       <div className="section-heading">
@@ -447,13 +545,122 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
         </div>
       </div>
 
+      {cloudMode && (
+        <div className="manager-panel storage-panel">
+          <div className="storage-header">
+            <div>
+              <h3>Cloud Storage</h3>
+              <p className="manager-hint">
+                {storageInfo
+                  ? `Backblaze B2 bucket: ${storageInfo.bucket} · ${storageInfo.objectCount} file(s)`
+                  : "Live storage usage from Backblaze B2."}
+              </p>
+            </div>
+            <div className="storage-actions">
+              <button
+                type="button"
+                className="storage-action-btn"
+                onClick={loadCloudStorage}
+                disabled={storageLoading || savingQuota}
+              >
+                {storageLoading ? "Refreshing..." : "Refresh"}
+              </button>
+              <button
+                type="button"
+                className="storage-action-btn"
+                onClick={() => setEditingQuota((prev) => !prev)}
+                disabled={storageLoading || savingQuota}
+              >
+                {editingQuota ? "Cancel" : "Edit Limit"}
+              </button>
+            </div>
+          </div>
+
+          {editingQuota && (
+            <form onSubmit={handleSaveQuota} className="storage-quota-form">
+              <label htmlFor="storage-quota-gb">Total storage limit (GB):</label>
+              <input
+                id="storage-quota-gb"
+                type="number"
+                step="0.1"
+                min="0.1"
+                max="100000"
+                value={quotaInputGb}
+                onChange={(e) => setQuotaInputGb(e.target.value)}
+                disabled={savingQuota}
+              />
+              <button type="submit" className="primary-button" disabled={savingQuota}>
+                {savingQuota ? "Saving..." : "Save Limit"}
+              </button>
+            </form>
+          )}
+
+          {storageError && <div className="manager-error">{storageError}</div>}
+
+          {storageLoading && !storageInfo ? (
+            <p className="manager-hint">Checking Backblaze B2 bucket usage...</p>
+          ) : storageInfo ? (
+            <>
+              <div
+                className="storage-bar-track"
+                role="progressbar"
+                aria-valuenow={Math.round(usedPercent)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Cloud storage usage"
+              >
+                <div
+                  className={`storage-bar-fill tone-${barTone}`}
+                  style={{ width: `${Math.max(usedPercent, storageInfo.usedBytes > 0 ? 2 : 0)}%` }}
+                />
+              </div>
+
+              <div className="storage-stats-grid">
+                <div className="storage-stat-box">
+                  <span className="storage-stat-label">Total Limit</span>
+                  <strong className="storage-stat-value">{formatCloudBytes(storageInfo.quotaBytes)}</strong>
+                  <span className="storage-stat-sub">Configured B2 cap</span>
+                </div>
+
+                <div className="storage-stat-box">
+                  <span className="storage-stat-label">Uploaded / Used</span>
+                  <strong className="storage-stat-value">{formatCloudBytes(storageInfo.usedBytes)}</strong>
+                  <span className="storage-stat-sub">
+                    {storageInfo.videoCount} video(s) · {formatCloudBytes(storageInfo.videoBytes)}
+                    {storageInfo.assetBytes > 0 ? ` + ${formatCloudBytes(storageInfo.assetBytes)} assets` : ""}
+                  </span>
+                </div>
+
+                <div className="storage-stat-box">
+                  <span className="storage-stat-label">Storage Left</span>
+                  <strong className={`storage-stat-value tone-${barTone}`}>
+                    {formatCloudBytes(storageInfo.remainingBytes)}
+                  </strong>
+                  <span className="storage-stat-sub">{usedPercent.toFixed(1)}% used</span>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
       <div className="manager-panel">
         <h3>Upload videos to cloud</h3>
         <p className="manager-hint">Videos are stored privately in Backblaze B2 and their details are saved in your cloud library.</p>
         <form onSubmit={handleCloudUpload} className="cloud-upload-form">
           <label className="upload-label" htmlFor="cloud-video-files">Choose video files</label>
           <input ref={fileInput} id="cloud-video-files" type="file" disabled={busy} accept="video/*,.mkv,.avi,.mov,.mp4,.webm" multiple onChange={(e) => setUploadFiles(Array.from(e.target.files || []))} />
-          {uploadFiles.length > 0 && <p className="manager-hint">{uploadFiles.length} file(s) selected · {(uploadFiles.reduce((sum, file) => sum + file.size, 0) / (1024 ** 3)).toFixed(2)} GB total</p>}
+          {uploadFiles.length > 0 && (
+            <p className="manager-hint">
+              {uploadFiles.length} file(s) selected · {formatCloudBytes(selectedTotalBytes)} total
+            </p>
+          )}
+          {exceedsRemaining && (
+            <div className="storage-warning" role="alert">
+              Selected files ({formatCloudBytes(selectedTotalBytes)}) exceed your remaining{" "}
+              {formatCloudBytes(storageInfo.remainingBytes)} storage limit. Free up space, enable billing on B2, or update your limit.
+            </div>
+          )}
           {uploadFiles.length > 0 && (
             <ul className="manager-hint" aria-label="Files awaiting upload">
               {uploadFiles.map((file, index) => <li key={`${file.name}-${index}`}>{file.name}</li>)}

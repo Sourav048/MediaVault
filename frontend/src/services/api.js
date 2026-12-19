@@ -117,6 +117,12 @@ export const deleteVideo = async (id) => {
   if (isCloudId(id)) await cloudApi.delete(`/api/videos/${rawId(id)}`, getAdminConfig());
   else await api.delete(`/videos/${id}`, getAdminConfig());
 };
+export const getCloudStorageInfo = async () => {
+  return (await cloudApi.get("/api/videos/storage", getAdminConfig())).data;
+};
+export const updateCloudStorageQuota = async (quotaGb) => {
+  return (await cloudApi.post("/api/videos/storage/quota", { quotaGb }, getAdminConfig())).data;
+};
 export const getAllFolders = async () => (await api.get("/folders", getAdminConfig())).data;
 export const registerFolder = async (path) => (await api.post("/folders", { path }, getAdminConfig())).data;
 export const scanVideos = async () => (await api.post("/videos/scan", {}, getAdminConfig())).data;

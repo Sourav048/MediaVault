@@ -1966,3 +1966,166 @@
   color: #fff;
 }
 
+/* Cloud Storage Summary Panel */
+.storage-panel h3 {
+  margin: 0 0 4px;
+}
+
+.storage-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.storage-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.storage-action-btn {
+  padding: 7px 12px;
+  border: 1px solid #38354d;
+  border-radius: 8px;
+  background: #1a1927;
+  color: #e4e0f4;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.storage-action-btn:hover:not(:disabled) {
+  border-color: #8b5cf6;
+  background: #232036;
+}
+
+.storage-action-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.storage-quota-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border: 1px solid #2e2c42;
+  border-radius: 10px;
+  background: #171624;
+}
+
+.storage-quota-form label {
+  font-size: 13px;
+  color: #c9c3dc;
+}
+
+.storage-quota-form input {
+  width: 110px;
+  padding: 8px 10px;
+  border: 1px solid #38354d;
+  border-radius: 8px;
+  background: #0f0f18;
+  color: #fff;
+  font-size: 13px;
+}
+
+.storage-bar-track {
+  width: 100%;
+  height: 10px;
+  margin-bottom: 16px;
+  border-radius: 999px;
+  background: #1e1d2d;
+  overflow: hidden;
+}
+
+.storage-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.storage-bar-fill.tone-ok {
+  background: linear-gradient(90deg, #7c3aed, #a78bfa);
+}
+
+.storage-bar-fill.tone-warn {
+  background: linear-gradient(90deg, #d97706, #fbbf24);
+}
+
+.storage-bar-fill.tone-critical {
+  background: linear-gradient(90deg, #dc2626, #f87171);
+}
+
+.storage-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.storage-stat-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid #272538;
+  border-radius: 12px;
+  background: #161522;
+}
+
+.storage-stat-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9e97b0;
+}
+
+.storage-stat-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: #f5f3ff;
+}
+
+.storage-stat-value.tone-ok {
+  color: #a7f3d0;
+}
+
+.storage-stat-value.tone-warn {
+  color: #fcd34d;
+}
+
+.storage-stat-value.tone-critical {
+  color: #fca5a5;
+}
+
+.storage-stat-sub {
+  font-size: 12px;
+  color: #8f89a3;
+}
+
+.storage-warning {
+  padding: 12px 14px;
+  border: 1px solid #f59e0b55;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+@media (max-width: 720px) {
+  .storage-header {
+    flex-direction: column;
+  }
+
+  .storage-stats-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
