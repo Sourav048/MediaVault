@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import Hls from "hls.js";
 
 import {
@@ -20,11 +20,156 @@ function formatTime(seconds) {
     : `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-const SPEED_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(unit >= 2 ? 2 : 0)} ${units[unit]}`;
+}
+
+function getResolutionLabel(width, height) {
+  if (!width || !height) return "Auto";
+  const shortSide = Math.min(width, height);
+  if (shortSide >= 2160) return "4K";
+  if (shortSide >= 1440) return "1440p";
+  if (shortSide >= 1080) return "1080p";
+  if (shortSide >= 720) return "720p";
+  if (shortSide >= 480) return "480p";
+  if (shortSide >= 360) return "360p";
+  return `${shortSide}p`;
+}
+
+const SPEED_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+const PICTURE_PRESETS = [
+  { id: "normal", label: "Standard" },
+  { id: "cinema", label: "Cinema" },
+  { id: "vivid", label: "Vivid" },
+  { id: "night", label: "Night" },
+];
+
+const SLEEP_OPTIONS = [
+  { id: "off", label: "Off", minutes: 0 },
+  { id: "15", label: "15 min", minutes: 15 },
+  { id: "30", label: "30 min", minutes: 30 },
+  { id: "60", label: "60 min", minutes: 60 },
+  { id: "end", label: "End of video", minutes: -1 },
+];
+
+function Icon({ name }) {
+  switch (name) {
+    case "play":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M7 5.2v13.6c0 .8.9 1.3 1.6.9l10.6-6.8c.6-.4.6-1.4 0-1.8L8.6 4.3C7.9 3.9 7 4.4 7 5.2z" fill="currentColor" />
+        </svg>
+      );
+    case "pause":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor" />
+          <rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor" />
+        </svg>
+      );
+    case "volume":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 9.5h4l5-4v13l-5-4H4z" fill="currentColor" />
+          <path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
+    case "mute":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 9.5h4l5-4v13l-5-4H4z" fill="currentColor" />
+          <path d="M16.5 9.5l4 5M20.5 9.5l-4 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
+    case "fullscreen":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "exitFullscreen":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "pip":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" strokeWidth="2" />
+          <rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor" />
+        </svg>
+      );
+    case "settings":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" strokeWidth="2" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "lock":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="5" y="11" width="14" height="9" rx="2" fill="none" stroke="currentColor" strokeWidth="2" />
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
+    case "theater":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" strokeWidth="2" />
+          <path d="M3 15h18" fill="none" stroke="currentColor" strokeWidth="1.8" />
+        </svg>
+      );
+    case "next":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 5.5v13l10-6.5-10-6.5zM18 5v14" fill="currentColor" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "prev":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19 5.5v13L9 12l10-6.5zM6 5v14" fill="currentColor" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "share":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="18" cy="5" r="2.5" fill="none" stroke="currentColor" strokeWidth="2" />
+          <circle cx="6" cy="12" r="2.5" fill="none" stroke="currentColor" strokeWidth="2" />
+          <circle cx="18" cy="19" r="2.5" fill="none" stroke="currentColor" strokeWidth="2" />
+          <path d="M8.3 10.8l7.4-4.5M8.3 13.2l7.4 4.5" fill="none" stroke="currentColor" strokeWidth="2" />
+        </svg>
+      );
+    default:
+      return null;
+  }
+}
 
 function VideoPlayer({ videos = [] }) {
   const { id } = useParams();
-  const videoMeta = videos.find((v) => v.id === id);
+  const navigate = useNavigate();
+
+  const currentIndex = useMemo(
+    () => videos.findIndex((v) => v.id === id),
+    [videos, id]
+  );
+  const videoMeta = currentIndex >= 0 ? videos[currentIndex] : undefined;
+  const prevVideo = currentIndex > 0 ? videos[currentIndex - 1] : null;
+  const nextVideo =
+    currentIndex >= 0 && currentIndex < videos.length - 1
+      ? videos[currentIndex + 1]
+      : null;
 
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
@@ -32,7 +177,8 @@ function VideoPlayer({ videos = [] }) {
   const hideTimerRef = useRef(null);
   const tapTimerRef = useRef(null);
   const lastTapRef = useRef({ time: 0, side: null });
-  const seekFeedbackTimerRef = useRef(null);
+  const feedbackTimerRef = useRef(null);
+  const resumeAppliedRef = useRef(false);
 
   const [status, setStatus] = useState("Loading video...");
   const [error, setError] = useState("");
@@ -48,24 +194,54 @@ function VideoPlayer({ videos = [] }) {
   const [speed, setSpeed] = useState(1);
   const [loop, setLoop] = useState(false);
   const [fitMode, setFitMode] = useState("contain");
+  const [picturePreset, setPicturePreset] = useState("normal");
+  const [theaterMode, setTheaterMode] = useState(false);
+  const [controlsLocked, setControlsLocked] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
-  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
-  const [seekFeedback, setSeekFeedback] = useState("");
+
+  // Menus & overlays
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState("main");
+  const [showStats, setShowStats] = useState(false);
+  const [feedbackToast, setFeedbackToast] = useState("");
+  const [resumedFrom, setResumedFrom] = useState(0);
+
+  // Resolution / Quality state
+  const [nativeSize, setNativeSize] = useState({ width: 0, height: 0 });
+  const [hlsLevels, setHlsLevels] = useState([]);
+  const [selectedLevel, setSelectedLevel] = useState(-1); // -1 = Auto
+
+  // Sleep timer state
+  const [sleepOption, setSleepOption] = useState("off");
+  const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
+
+  // Hover scrub preview
+  const [hoverSeek, setHoverSeek] = useState(null);
 
   const pipSupported =
     typeof document !== "undefined" && Boolean(document.pictureInPictureEnabled);
 
-  const scheduleHide = useCallback((isPlayingNow) => {
-    clearTimeout(hideTimerRef.current);
-    if (isPlayingNow) {
-      hideTimerRef.current = setTimeout(() => {
-        setShowControls(false);
-        setSpeedMenuOpen(false);
-      }, 3000);
-    }
+  const showToast = useCallback((label) => {
+    setFeedbackToast(label);
+    clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setFeedbackToast(""), 1100);
   }, []);
+
+  const scheduleHide = useCallback(
+    (isPlayingNow) => {
+      clearTimeout(hideTimerRef.current);
+      if (isPlayingNow && !settingsOpen) {
+        hideTimerRef.current = setTimeout(() => {
+          setShowControls(false);
+          setSettingsOpen(false);
+          setSettingsTab("main");
+        }, 3200);
+      }
+    },
+    [settingsOpen]
+  );
 
   const resetHideTimer = useCallback(() => {
     setShowControls(true);
@@ -73,13 +249,11 @@ function VideoPlayer({ videos = [] }) {
     scheduleHide(isPlayingNow);
   }, [scheduleHide]);
 
-  const showSeekHint = useCallback((label) => {
-    setSeekFeedback(label);
-    clearTimeout(seekFeedbackTimerRef.current);
-    seekFeedbackTimerRef.current = setTimeout(() => setSeekFeedback(""), 700);
-  }, []);
-
   const togglePlay = useCallback(() => {
+    if (controlsLocked) {
+      resetHideTimer();
+      return;
+    }
     const video = videoRef.current;
     if (!video) return;
 
@@ -91,10 +265,11 @@ function VideoPlayer({ videos = [] }) {
       setShowControls(true);
       clearTimeout(hideTimerRef.current);
     }
-  }, [scheduleHide]);
+  }, [controlsLocked, resetHideTimer, scheduleHide]);
 
   const seek = useCallback(
     (amount) => {
+      if (controlsLocked) return;
       const video = videoRef.current;
       if (!video) return;
 
@@ -102,10 +277,20 @@ function VideoPlayer({ videos = [] }) {
         0,
         Math.min(video.duration || 0, video.currentTime + amount)
       );
-      showSeekHint(amount > 0 ? `+${amount}s` : `${amount}s`);
+      showToast(amount > 0 ? `+${amount}s` : `${amount}s`);
       resetHideTimer();
     },
-    [resetHideTimer, showSeekHint]
+    [controlsLocked, resetHideTimer, showToast]
+  );
+
+  const seekTo = useCallback(
+    (targetTime) => {
+      const video = videoRef.current;
+      if (!video) return;
+      video.currentTime = Math.max(0, Math.min(video.duration || 0, targetTime));
+      resetHideTimer();
+    },
+    [resetHideTimer]
   );
 
   const changeVolume = useCallback((value) => {
@@ -126,8 +311,9 @@ function VideoPlayer({ videos = [] }) {
 
     video.muted = !video.muted;
     setMuted(video.muted);
+    showToast(video.muted ? "Muted" : "Sound on");
     resetHideTimer();
-  }, [resetHideTimer]);
+  }, [resetHideTimer, showToast]);
 
   const changeSpeed = useCallback(
     (value) => {
@@ -136,25 +322,80 @@ function VideoPlayer({ videos = [] }) {
         videoRef.current.playbackRate = nextSpeed;
       }
       setSpeed(nextSpeed);
+      showToast(`${nextSpeed}x speed`);
       resetHideTimer();
     },
-    [resetHideTimer]
+    [resetHideTimer, showToast]
   );
+
+  const changeHlsLevel = useCallback(
+    (levelIndex) => {
+      setSelectedLevel(levelIndex);
+      if (hlsRef.current) {
+        hlsRef.current.currentLevel = levelIndex;
+      }
+      const label =
+        levelIndex === -1
+          ? "Auto quality"
+          : `${hlsLevels[levelIndex]?.height || ""}p`;
+      showToast(label);
+      resetHideTimer();
+    },
+    [hlsLevels, resetHideTimer, showToast]
+  );
+
+  const cycleFitMode = useCallback(() => {
+    setFitMode((prev) => {
+      const next = prev === "contain" ? "cover" : prev === "cover" ? "fill" : "contain";
+      const label = next === "contain" ? "Fit: Standard" : next === "cover" ? "Fit: Zoom Fill" : "Fit: Stretch";
+      showToast(label);
+      return next;
+    });
+    resetHideTimer();
+  }, [resetHideTimer, showToast]);
 
   const toggleLoop = useCallback(() => {
     const video = videoRef.current;
     setLoop((prev) => {
       const next = !prev;
       if (video) video.loop = next;
+      showToast(next ? "Loop enabled" : "Loop off");
       return next;
     });
     resetHideTimer();
-  }, [resetHideTimer]);
+  }, [resetHideTimer, showToast]);
 
-  const toggleFitMode = useCallback(() => {
-    setFitMode((prev) => (prev === "contain" ? "cover" : "contain"));
+  const handleSelectSleep = useCallback(
+    (optionId) => {
+      const chosen = SLEEP_OPTIONS.find((opt) => opt.id === optionId);
+      setSleepOption(optionId);
+      if (!chosen || chosen.minutes <= 0) {
+        setSleepRemainingSec(0);
+        showToast(optionId === "end" ? "Pause at end of video" : "Sleep timer off");
+      } else {
+        setSleepRemainingSec(chosen.minutes * 60);
+        showToast(`Sleep timer: ${chosen.label}`);
+      }
+      resetHideTimer();
+    },
+    [resetHideTimer, showToast]
+  );
+
+  const handleShare = useCallback(async () => {
+    const url = window.location.href;
+    const title = videoMeta?.title || "MediaVault Video";
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, url });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        showToast("Link copied");
+      }
+    } catch {
+      // Ignore canceled share dialog
+    }
     resetHideTimer();
-  }, [resetHideTimer]);
+  }, [resetHideTimer, showToast, videoMeta]);
 
   const toggleFullscreen = useCallback(async () => {
     const container = containerRef.current;
@@ -190,7 +431,6 @@ function VideoPlayer({ videos = [] }) {
       } else if (container.webkitRequestFullscreen) {
         container.webkitRequestFullscreen();
       } else if (video && typeof video.webkitEnterFullscreen === "function") {
-        // iOS Safari native video fullscreen fallback
         video.webkitEnterFullscreen();
         return;
       } else {
@@ -203,19 +443,18 @@ function VideoPlayer({ videos = [] }) {
         try {
           await window.screen?.orientation?.lock?.("landscape");
         } catch {
-          // Orientation lock is optional and requires supported browser/PWA
+          // Orientation lock is optional
         }
       }
-    } catch (err) {
+    } catch {
       if (video && typeof video.webkitEnterFullscreen === "function") {
         try {
           video.webkitEnterFullscreen();
           return;
         } catch {
-          // Fall back to viewport-fill theater mode
+          // Fall back to viewport-fill mode
         }
       }
-      console.error("Fullscreen fallback:", err);
       setPseudoFullscreen((prev) => {
         const next = !prev;
         setFullscreen(next);
@@ -240,7 +479,16 @@ function VideoPlayer({ videos = [] }) {
   }, []);
 
   const handleTouchSurface = (event) => {
-    if (event.target.closest(".cinema-controls, .center-controls, .speed-dropdown")) {
+    if (
+      event.target.closest(
+        ".cinema-controls, .center-controls, .settings-popover, .lock-pill, .resume-pill"
+      )
+    ) {
+      return;
+    }
+
+    if (controlsLocked) {
+      setShowControls((prev) => !prev);
       return;
     }
 
@@ -273,19 +521,70 @@ function VideoPlayer({ videos = [] }) {
         if (next) {
           scheduleHide(Boolean(videoRef.current && !videoRef.current.paused));
         } else {
-          setSpeedMenuOpen(false);
+          setSettingsOpen(false);
+          setSettingsTab("main");
         }
         return next;
       });
     }, 220);
   };
 
+  // Sleep countdown effect
+  useEffect(() => {
+    if (sleepRemainingSec <= 0) return;
+    const interval = setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev <= 1) {
+          if (videoRef.current && !videoRef.current.paused) {
+            videoRef.current.pause();
+          }
+          setSleepOption("off");
+          showToast("Sleep timer paused video");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [sleepRemainingSec, showToast]);
+
+  // Video DOM event bindings + auto-resume save/restore
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
-    const updateTime = () => setCurrentTime(video.currentTime);
-    const updateDuration = () => setDuration(video.duration || 0);
+    resumeAppliedRef.current = false;
+    const progressKey = `mediavault_progress_${id}`;
+
+    const updateTime = () => {
+      setCurrentTime(video.currentTime);
+      if (video.duration > 15 && video.currentTime > 3) {
+        if (video.duration - video.currentTime < 8) {
+          localStorage.removeItem(progressKey);
+        } else {
+          localStorage.setItem(progressKey, String(Math.floor(video.currentTime)));
+        }
+      }
+    };
+
+    const updateMetadata = () => {
+      const dur = video.duration || 0;
+      setDuration(dur);
+      setNativeSize({
+        width: video.videoWidth || 0,
+        height: video.videoHeight || 0,
+      });
+
+      if (!resumeAppliedRef.current && dur > 20) {
+        resumeAppliedRef.current = true;
+        const saved = Number(localStorage.getItem(progressKey) || 0);
+        if (saved > 5 && saved < dur - 8) {
+          video.currentTime = saved;
+          setResumedFrom(saved);
+        }
+      }
+    };
+
     const updateBuffered = () => {
       if (video.buffered && video.buffered.length > 0) {
         setBufferedEnd(video.buffered.end(video.buffered.length - 1));
@@ -302,6 +601,13 @@ function VideoPlayer({ videos = [] }) {
       setPlaying(false);
       setShowControls(true);
       clearTimeout(hideTimerRef.current);
+    };
+
+    const onEnded = () => {
+      if (sleepOption === "end") {
+        setSleepOption("off");
+      }
+      localStorage.removeItem(progressKey);
     };
 
     const onWaiting = () => setBuffering(true);
@@ -323,11 +629,12 @@ function VideoPlayer({ videos = [] }) {
     const onWebkitEndFs = () => setFullscreen(false);
 
     video.addEventListener("timeupdate", updateTime);
-    video.addEventListener("durationchange", updateDuration);
-    video.addEventListener("loadedmetadata", updateDuration);
+    video.addEventListener("durationchange", updateMetadata);
+    video.addEventListener("loadedmetadata", updateMetadata);
     video.addEventListener("progress", updateBuffered);
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
+    video.addEventListener("ended", onEnded);
     video.addEventListener("waiting", onWaiting);
     video.addEventListener("canplay", onCanPlay);
     video.addEventListener("error", onVideoError);
@@ -353,11 +660,12 @@ function VideoPlayer({ videos = [] }) {
 
     return () => {
       video.removeEventListener("timeupdate", updateTime);
-      video.removeEventListener("durationchange", updateDuration);
-      video.removeEventListener("loadedmetadata", updateDuration);
+      video.removeEventListener("durationchange", updateMetadata);
+      video.removeEventListener("loadedmetadata", updateMetadata);
       video.removeEventListener("progress", updateBuffered);
       video.removeEventListener("play", onPlay);
       video.removeEventListener("pause", onPause);
+      video.removeEventListener("ended", onEnded);
       video.removeEventListener("waiting", onWaiting);
       video.removeEventListener("canplay", onCanPlay);
       video.removeEventListener("error", onVideoError);
@@ -367,8 +675,9 @@ function VideoPlayer({ videos = [] }) {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
     };
-  }, [scheduleHide]);
+  }, [id, scheduleHide, sleepOption]);
 
+  // Desktop keyboard shortcuts
   useEffect(() => {
     const handleKeyboard = (event) => {
       if (
@@ -379,51 +688,51 @@ function VideoPlayer({ videos = [] }) {
         return;
       }
 
+      if (event.key >= "0" && event.key <= "9" && videoRef.current?.duration) {
+        event.preventDefault();
+        seekTo((Number(event.key) / 10) * videoRef.current.duration);
+        return;
+      }
+
       switch (event.key.toLowerCase()) {
         case " ":
         case "k":
           event.preventDefault();
           togglePlay();
           break;
-
         case "arrowleft":
         case "j":
           event.preventDefault();
           seek(-10);
           break;
-
         case "arrowright":
         case "l":
           event.preventDefault();
           seek(10);
           break;
-
         case "arrowup":
           event.preventDefault();
           changeVolume(volume + 0.05);
           break;
-
         case "arrowdown":
           event.preventDefault();
           changeVolume(volume - 0.05);
           break;
-
         case "m":
           toggleMute();
           break;
-
         case "f":
           toggleFullscreen();
           break;
-
+        case "t":
+          setTheaterMode((prev) => !prev);
+          break;
         case "p":
           if (pipSupported) togglePiP();
           break;
-
         case "z":
-          toggleFitMode();
+          cycleFitMode();
           break;
-
         case ">": {
           const idx = SPEED_RATES.indexOf(speed);
           if (idx >= 0 && idx < SPEED_RATES.length - 1) {
@@ -431,7 +740,6 @@ function VideoPlayer({ videos = [] }) {
           }
           break;
         }
-
         case "<": {
           const idx = SPEED_RATES.indexOf(speed);
           if (idx > 0) {
@@ -443,24 +751,23 @@ function VideoPlayer({ videos = [] }) {
     };
 
     window.addEventListener("keydown", handleKeyboard);
-
-    return () => {
-      window.removeEventListener("keydown", handleKeyboard);
-    };
+    return () => window.removeEventListener("keydown", handleKeyboard);
   }, [
     volume,
     speed,
     pipSupported,
     togglePlay,
     seek,
+    seekTo,
     changeVolume,
     toggleMute,
     toggleFullscreen,
     togglePiP,
-    toggleFitMode,
+    cycleFitMode,
     changeSpeed,
   ]);
 
+  // Load playback stream
   useEffect(() => {
     let cancelled = false;
     let sessionId = null;
@@ -468,12 +775,9 @@ function VideoPlayer({ videos = [] }) {
 
     const stopSession = async () => {
       if (!sessionId || sessionStopped) return;
-
       sessionStopped = true;
-
       const currentSession = sessionId;
       sessionId = null;
-
       try {
         await deleteHlsSession(currentSession);
       } catch (err) {
@@ -486,7 +790,6 @@ function VideoPlayer({ videos = [] }) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
-
       if (videoRef.current) {
         videoRef.current.pause();
         videoRef.current.removeAttribute("src");
@@ -497,28 +800,16 @@ function VideoPlayer({ videos = [] }) {
     const waitForPlaylist = async (url) => {
       for (let attempt = 1; attempt <= 60; attempt++) {
         if (cancelled) return false;
-
         setStatus(`Preparing compatible stream... (${attempt * 2}s)`);
-
         try {
-          const response = await fetch(url, {
-            cache: "no-store",
-          });
-
+          const response = await fetch(url, { cache: "no-store" });
           if (response.ok) return true;
-
-          if (response.status !== 503) {
-            throw new Error("Stream preparation failed.");
-          }
+          if (response.status !== 503) throw new Error("Stream preparation failed.");
         } catch (err) {
-          if (err.name !== "TypeError") {
-            throw err;
-          }
+          if (err.name !== "TypeError") throw err;
         }
-
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
-
       throw new Error("Stream preparation timed out after 120 seconds.");
     };
 
@@ -527,49 +818,39 @@ function VideoPlayer({ videos = [] }) {
         setStatus("Checking video compatibility...");
         setError("");
         setPlaybackMode("");
+        setHlsLevels([]);
+        setSelectedLevel(-1);
+        setNativeSize({ width: 0, height: 0 });
+        setResumedFrom(0);
 
         const playback = await getPlaybackInfo(id);
-
         if (cancelled) return;
 
         const baseURL = window.location.origin;
 
         if (playback.action === "PLAY_ORIGINAL") {
-          const streamUrl = new URL(
-            playback.streamUrl,
-            `${baseURL}/`
-          ).href;
-
-          setPlaybackMode("Original file");
-          setStatus("Playing original video");
+          const streamUrl = new URL(playback.streamUrl, `${baseURL}/`).href;
+          setPlaybackMode("Direct stream");
+          setStatus("Ready to play");
 
           videoRef.current.src = streamUrl;
           videoRef.current.load();
           videoRef.current.play().catch(console.error);
-
           return;
         }
 
         setStatus("Preparing compatible stream...");
-
         const session = await startHlsPlayback(id);
-
         if (cancelled) {
           await deleteHlsSession(session.sessionId);
           return;
         }
 
         sessionId = session.sessionId;
-
-        const playlistUrl = new URL(
-          session.playlistUrl,
-          `${baseURL}/`
-        ).href;
-
-        setPlaybackMode("HLS streaming");
+        const playlistUrl = new URL(session.playlistUrl, `${baseURL}/`).href;
+        setPlaybackMode("HLS adaptive");
 
         const ready = await waitForPlaylist(playlistUrl);
-
         if (cancelled || !ready) return;
 
         const video = videoRef.current;
@@ -581,33 +862,27 @@ function VideoPlayer({ videos = [] }) {
             maxBufferLength: 15,
             maxMaxBufferLength: 30,
           });
-
           hlsRef.current = hls;
 
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
             if (cancelled) return;
-
+            setHlsLevels(data?.levels || []);
+            setSelectedLevel(-1);
             setStatus("Playing HLS stream");
             video.play().catch(console.error);
           });
 
-          hls.on(Hls.Events.ERROR, (event, data) => {
-            console.error("HLS playback error:", data);
-
+          hls.on(Hls.Events.ERROR, (_, data) => {
             if (!data.fatal || cancelled) return;
-
             setError(`HLS error: ${data.type} - ${data.details}`);
             setStatus("Playback failed");
-
             destroyPlayer();
             stopSession();
           });
 
           hls.loadSource(playlistUrl);
           hls.attachMedia(video);
-
           setStatus("Loading HLS stream...");
-
           return;
         }
 
@@ -615,21 +890,17 @@ function VideoPlayer({ videos = [] }) {
           video.src = playlistUrl;
           video.load();
           video.play().catch(console.error);
-
           setStatus("Playing native HLS stream");
-
           return;
         }
 
         throw new Error("Your browser does not support HLS playback.");
       } catch (err) {
         console.error("Playback error:", err);
-
         if (!cancelled) {
           setError(err.message);
           setStatus("Playback failed");
         }
-
         await stopSession();
       }
     };
@@ -639,36 +910,42 @@ function VideoPlayer({ videos = [] }) {
 
     return () => {
       cancelled = true;
-
       clearTimeout(hideTimerRef.current);
       clearTimeout(tapTimerRef.current);
-      clearTimeout(seekFeedbackTimerRef.current);
-
+      clearTimeout(feedbackTimerRef.current);
       destroyPlayer();
       stopSession();
     };
   }, [id]);
 
-  const progress = duration
-    ? (currentTime / duration) * 100
-    : 0;
+  const progress = duration ? (currentTime / duration) * 100 : 0;
   const bufferedProgress = duration
     ? Math.min(100, (bufferedEnd / duration) * 100)
     : 0;
 
+  const resolutionLabel =
+    selectedLevel >= 0 && hlsLevels[selectedLevel]
+      ? `${hlsLevels[selectedLevel].height}p`
+      : getResolutionLabel(nativeSize.width, nativeSize.height);
+
+  const activeQualityText =
+    hlsLevels.length > 1
+      ? selectedLevel === -1
+        ? `Auto (${resolutionLabel})`
+        : resolutionLabel
+      : nativeSize.height
+        ? `${resolutionLabel} (${nativeSize.width}×${nativeSize.height})`
+        : "Original";
+
   return (
-    <div className="cinema-page">
+    <div className={`cinema-page ${theaterMode ? "theater-active" : ""}`}>
       <div className="cinema-heading">
         <div>
           <Link to="/" className="cinema-back-link">
             ← Back to Library
           </Link>
-          <span className="cinema-eyebrow">
-            MEDIAVAULT PLAYER
-          </span>
-
+          <span className="cinema-eyebrow">MEDIAVAULT CINEMA</span>
           <h1>{videoMeta?.title || "Now Playing"}</h1>
-
           <p>{status}</p>
         </div>
 
@@ -676,17 +953,16 @@ function VideoPlayer({ videos = [] }) {
           {videoMeta?.category && (
             <span className="playback-badge">{videoMeta.category}</span>
           )}
+          {nativeSize.height > 0 && (
+            <span className="playback-badge badge-quality">{resolutionLabel}</span>
+          )}
           {playbackMode && (
             <span className="playback-badge">{playbackMode}</span>
           )}
         </div>
       </div>
 
-      {error && (
-        <div className="cinema-error">
-          {error}
-        </div>
-      )}
+      {error && <div className="cinema-error">{error}</div>}
 
       <div
         ref={containerRef}
@@ -694,12 +970,11 @@ function VideoPlayer({ videos = [] }) {
           showControls ? "controls-visible" : "controls-hidden"
         } ${fullscreen ? "cinema-fullscreen" : ""} ${
           pseudoFullscreen ? "cinema-pseudo-fullscreen" : ""
-        }`}
+        } preset-${picturePreset}`}
         onMouseMove={resetHideTimer}
         onMouseLeave={() => {
-          if (playing) {
+          if (playing && !settingsOpen) {
             setShowControls(false);
-            setSpeedMenuOpen(false);
           }
         }}
         onTouchEnd={handleTouchSurface}
@@ -709,13 +984,13 @@ function VideoPlayer({ videos = [] }) {
           autoPlay
           playsInline
           loop={loop}
-          className={fitMode === "cover" ? "video-fit-cover" : ""}
+          className={`video-fit-${fitMode}`}
           onClick={togglePlay}
         />
 
-        {seekFeedback && (
+        {feedbackToast && (
           <div className="seek-feedback" aria-live="polite">
-            {seekFeedback}
+            {feedbackToast}
           </div>
         )}
 
@@ -725,254 +1000,550 @@ function VideoPlayer({ videos = [] }) {
           </div>
         )}
 
-        <div className={`center-controls ${!playing || showControls ? "visible" : ""}`}>
+        {resumedFrom > 0 && showControls && !controlsLocked && (
           <button
             type="button"
-            className="center-skip mobile-only"
-            onClick={() => seek(-10)}
-            aria-label="Back 10 seconds"
+            className="resume-pill"
+            onClick={() => {
+              seekTo(0);
+              setResumedFrom(0);
+              localStorage.removeItem(`mediavault_progress_${id}`);
+              showToast("Restarted");
+            }}
           >
-            -10s
+            Resumed at {formatTime(resumedFrom)} · Start over
           </button>
+        )}
 
-          {!playing && (
+        {controlsLocked && showControls && (
+          <button
+            type="button"
+            className="lock-pill"
+            onClick={() => {
+              setControlsLocked(false);
+              resetHideTimer();
+              showToast("Controls unlocked");
+            }}
+          >
+            <Icon name="lock" /> Screen Locked · Tap to unlock
+          </button>
+        )}
+
+        {showStats && (
+          <div className="stats-hud">
+            <div><strong>Resolution:</strong> {nativeSize.width ? `${nativeSize.width}×${nativeSize.height} (${resolutionLabel})` : "Detecting..."}</div>
+            <div><strong>Stream:</strong> {playbackMode || "Standard"}</div>
+            <div><strong>Speed / Fit:</strong> {speed}x · {fitMode}</div>
+            {videoMeta?.size > 0 && <div><strong>File Size:</strong> {formatBytes(videoMeta.size)}</div>}
+            <div><strong>Buffer:</strong> {Math.round(bufferedProgress)}%</div>
+          </div>
+        )}
+
+        {!controlsLocked && (
+          <div className={`center-controls ${!playing || showControls ? "visible" : ""}`}>
             <button
               type="button"
-              className="center-play"
-              onClick={togglePlay}
-              aria-label="Play video"
+              className="center-skip mobile-only"
+              onClick={() => seek(-10)}
+              aria-label="Back 10 seconds"
             >
-              ▶
+              -10s
             </button>
-          )}
 
-          <button
-            type="button"
-            className="center-skip mobile-only"
-            onClick={() => seek(10)}
-            aria-label="Forward 10 seconds"
-          >
-            +10s
-          </button>
-        </div>
+            <button
+              type="button"
+              className={`center-play ${playing ? "mobile-only-play" : ""}`}
+              onClick={togglePlay}
+              aria-label={playing ? "Pause video" : "Play video"}
+            >
+              <Icon name={playing ? "pause" : "play"} />
+            </button>
 
-        <div className="cinema-overlay">
-          <div className="cinema-top">
-            <span>{videoMeta?.title || "MEDIAVAULT"}</span>
-            <span>{playbackMode}</span>
+            <button
+              type="button"
+              className="center-skip mobile-only"
+              onClick={() => seek(10)}
+              aria-label="Forward 10 seconds"
+            >
+              +10s
+            </button>
           </div>
+        )}
 
-          <div className="cinema-controls">
-            <input
-              className="seek-bar"
-              type="range"
-              min="0"
-              max={duration || 0}
-              step="0.1"
-              value={Math.min(currentTime, duration || 0)}
-              style={{
-                "--progress": `${progress}%`,
-                "--buffered": `${bufferedProgress}%`,
-              }}
-              onChange={(e) => {
-                if (videoRef.current) {
-                  videoRef.current.currentTime = Number(
-                    e.target.value
-                  );
-                }
-                resetHideTimer();
-              }}
-              aria-label="Seek"
-            />
-
-            <div className="control-row">
-              <div className="control-group control-left">
-                <button
-                  type="button"
-                  onClick={togglePlay}
-                  title="Play/Pause (Space)"
-                  aria-label="Play or pause"
-                >
-                  {playing ? "Ⅱ" : "▶"}
-                </button>
-
-                <button
-                  type="button"
-                  className="skip-button desktop-only"
-                  onClick={() => seek(-10)}
-                  title="Back 10 seconds (J / ←)"
-                  aria-label="Back 10 seconds"
-                >
-                  <svg viewBox="0 0 36 36" aria-hidden="true">
-                    <path d="M9 9H3V3" />
-                    <path d="M4 9a14 14 0 1 1-1 12" />
-                    <text x="18" y="21">10</text>
-                  </svg>
-                </button>
-
-                <button
-                  type="button"
-                  className="skip-button desktop-only"
-                  onClick={() => seek(10)}
-                  title="Forward 10 seconds (L / →)"
-                  aria-label="Forward 10 seconds"
-                >
-                  <svg viewBox="0 0 36 36" aria-hidden="true">
-                    <path d="M27 9h6V3" />
-                    <path d="M32 9a14 14 0 1 0 1 12" />
-                    <text x="18" y="21">10</text>
-                  </svg>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  title="Mute (M)"
-                  aria-label="Toggle mute"
-                >
-                  {muted || volume === 0 ? "🔇" : "🔊"}
-                </button>
-
-                <input
-                  className="volume-slider desktop-only"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  value={volume}
-                  onChange={(e) => changeVolume(e.target.value)}
-                  aria-label="Volume"
-                />
-
-                <span className="time-display">
-                  {formatTime(currentTime)} / {formatTime(duration)}
-                </span>
-              </div>
-
-              <div className="control-group control-right">
-                <button
-                  type="button"
-                  className={`pill-control ${loop ? "active" : ""}`}
-                  onClick={toggleLoop}
-                  title="Loop video"
-                  aria-label="Toggle loop"
-                  aria-pressed={loop}
-                >
-                  ↻
-                </button>
-
-                <button
-                  type="button"
-                  className={`pill-control ${fitMode === "cover" ? "active" : ""}`}
-                  onClick={toggleFitMode}
-                  title="Zoom / Fit screen (Z)"
-                  aria-label="Toggle video fit"
-                  aria-pressed={fitMode === "cover"}
-                >
-                  {fitMode === "cover" ? "Fit" : "Fill"}
-                </button>
-
-                <div
-                  className="speed-control"
-                  onBlur={(event) => {
-                    if (
-                      !event.currentTarget.contains(
-                        event.relatedTarget
-                      )
-                    ) {
-                      setSpeedMenuOpen(false);
-                    }
-                  }}
-                >
-                  <button
-                    type="button"
-                    className={`speed-trigger ${
-                      speedMenuOpen ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      setSpeedMenuOpen((previous) => !previous);
-                      resetHideTimer();
-                    }}
-                    aria-label="Playback speed"
-                    aria-expanded={speedMenuOpen}
-                  >
-                    {speed === 1 ? "1x" : `${speed}x`}
-                    <span className="speed-chevron">⌄</span>
-                  </button>
-
-                  {speedMenuOpen && (
-                    <div className="speed-dropdown">
-                      <span className="speed-heading">
-                        PLAYBACK SPEED
-                      </span>
-
-                      {SPEED_RATES.map((rate) => (
-                        <button
-                          type="button"
-                          key={rate}
-                          className={`speed-option ${
-                            speed === rate ? "selected" : ""
-                          }`}
-                          onClick={() => {
-                            changeSpeed(rate);
-                            setSpeedMenuOpen(false);
-                          }}
-                        >
-                          <span>
-                            {rate === 1 ? "Normal" : `${rate}x`}
-                          </span>
-
-                          {speed === rate && (
-                            <span className="speed-check">
-                              ✓
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {pipSupported && (
-                  <button
-                    type="button"
-                    className="desktop-only"
-                    onClick={togglePiP}
-                    title="Picture in Picture (P)"
-                    aria-label="Picture in Picture"
-                  >
-                    ▣
-                  </button>
+        {!controlsLocked && (
+          <div className="cinema-overlay">
+            <div className="cinema-top">
+              <span className="cinema-top-title">{videoMeta?.title || "MEDIAVAULT"}</span>
+              <div className="cinema-top-actions">
+                {sleepRemainingSec > 0 && (
+                  <span className="top-chip">Sleep {formatTime(sleepRemainingSec)}</span>
                 )}
-
+                {nativeSize.height > 0 && (
+                  <span className="top-chip">{resolutionLabel}</span>
+                )}
                 <button
                   type="button"
-                  className="fullscreen-button"
-                  onClick={toggleFullscreen}
-                  title="Fullscreen (F)"
-                  aria-label="Toggle fullscreen"
+                  className="top-icon-btn"
+                  onClick={handleShare}
+                  title="Share or copy link"
+                  aria-label="Share video link"
                 >
-                  {fullscreen ? "🗗" : "⛶"}
+                  <Icon name="share" />
+                </button>
+                <button
+                  type="button"
+                  className="top-icon-btn"
+                  onClick={() => {
+                    setControlsLocked(true);
+                    setSettingsOpen(false);
+                  }}
+                  title="Lock screen controls"
+                  aria-label="Lock screen controls"
+                >
+                  <Icon name="lock" />
                 </button>
               </div>
             </div>
+
+            <div className="cinema-controls">
+              <div className="seek-wrapper">
+                {hoverSeek && (
+                  <div
+                    className="seek-tooltip"
+                    style={{ left: `${hoverSeek.percent}%` }}
+                  >
+                    {formatTime(hoverSeek.time)}
+                  </div>
+                )}
+                <input
+                  className="seek-bar"
+                  type="range"
+                  min="0"
+                  max={duration || 0}
+                  step="0.1"
+                  value={Math.min(currentTime, duration || 0)}
+                  style={{
+                    "--progress": `${progress}%`,
+                    "--buffered": `${bufferedProgress}%`,
+                  }}
+                  onMouseMove={(e) => {
+                    if (!duration) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const pct = Math.max(
+                      0,
+                      Math.min(100, ((e.clientX - rect.left) / rect.width) * 100)
+                    );
+                    setHoverSeek({ percent: pct, time: (pct / 100) * duration });
+                  }}
+                  onMouseLeave={() => setHoverSeek(null)}
+                  onChange={(e) => {
+                    seekTo(Number(e.target.value));
+                  }}
+                  aria-label="Seek"
+                />
+              </div>
+
+              <div className="control-row">
+                <div className="control-group control-left">
+                  <button
+                    type="button"
+                    onClick={togglePlay}
+                    title="Play/Pause (Space)"
+                    aria-label="Play or pause"
+                  >
+                    <Icon name={playing ? "pause" : "play"} />
+                  </button>
+
+                  {prevVideo && (
+                    <button
+                      type="button"
+                      className="desktop-only"
+                      onClick={() => navigate(`/watch/${prevVideo.id}`)}
+                      title={`Previous: ${prevVideo.title}`}
+                      aria-label="Previous video"
+                    >
+                      <Icon name="prev" />
+                    </button>
+                  )}
+
+                  {nextVideo && (
+                    <button
+                      type="button"
+                      className="desktop-only"
+                      onClick={() => navigate(`/watch/${nextVideo.id}`)}
+                      title={`Next: ${nextVideo.title}`}
+                      aria-label="Next video"
+                    >
+                      <Icon name="next" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="skip-button desktop-only"
+                    onClick={() => seek(-10)}
+                    title="Back 10 seconds (J / ←)"
+                    aria-label="Back 10 seconds"
+                  >
+                    <svg viewBox="0 0 36 36" aria-hidden="true">
+                      <path d="M9 9H3V3" />
+                      <path d="M4 9a14 14 0 1 1-1 12" />
+                      <text x="18" y="21">10</text>
+                    </svg>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="skip-button desktop-only"
+                    onClick={() => seek(10)}
+                    title="Forward 10 seconds (L / →)"
+                    aria-label="Forward 10 seconds"
+                  >
+                    <svg viewBox="0 0 36 36" aria-hidden="true">
+                      <path d="M27 9h6V3" />
+                      <path d="M32 9a14 14 0 1 0 1 12" />
+                      <text x="18" y="21">10</text>
+                    </svg>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    title="Mute (M)"
+                    aria-label="Toggle mute"
+                  >
+                    <Icon name={muted || volume === 0 ? "mute" : "volume"} />
+                  </button>
+
+                  <input
+                    className="volume-slider desktop-only"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={volume}
+                    onChange={(e) => changeVolume(e.target.value)}
+                    aria-label="Volume"
+                  />
+
+                  <span className="time-display">
+                    {formatTime(currentTime)} / {formatTime(duration)}
+                  </span>
+                </div>
+
+                <div className="control-group control-right">
+                  <button
+                    type="button"
+                    className={`pill-control ${fitMode !== "contain" ? "active" : ""}`}
+                    onClick={cycleFitMode}
+                    title="Video Fit / Zoom (Z)"
+                    aria-label="Cycle video fit mode"
+                  >
+                    {fitMode === "contain" ? "Fit" : fitMode === "cover" ? "Zoom" : "Fill"}
+                  </button>
+
+                  <div className="settings-anchor">
+                    <button
+                      type="button"
+                      className={`pill-control settings-trigger ${settingsOpen ? "active" : ""}`}
+                      onClick={() => {
+                        setSettingsOpen((prev) => !prev);
+                        setSettingsTab("main");
+                        setShowControls(true);
+                        clearTimeout(hideTimerRef.current);
+                      }}
+                      title="Quality, Speed & Player Options"
+                      aria-label="Player settings"
+                      aria-expanded={settingsOpen}
+                    >
+                      <Icon name="settings" />
+                      <span className="settings-badge-text">
+                        {nativeSize.height > 0 ? resolutionLabel : `${speed}x`}
+                      </span>
+                    </button>
+
+                    {settingsOpen && (
+                      <div className="settings-popover" role="menu">
+                        {settingsTab === "main" && (
+                          <>
+                            <span className="speed-heading">PLAYER OPTIONS</span>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={() => setSettingsTab("quality")}
+                            >
+                              <span>Resolution</span>
+                              <span className="settings-val">{activeQualityText} ›</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={() => setSettingsTab("speed")}
+                            >
+                              <span>Playback Speed</span>
+                              <span className="settings-val">{speed === 1 ? "Normal" : `${speed}x`} ›</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={() => setSettingsTab("picture")}
+                            >
+                              <span>Picture Mode</span>
+                              <span className="settings-val">
+                                {PICTURE_PRESETS.find((p) => p.id === picturePreset)?.label} ›
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={() => setSettingsTab("sleep")}
+                            >
+                              <span>Sleep Timer</span>
+                              <span className="settings-val">
+                                {sleepRemainingSec > 0
+                                  ? formatTime(sleepRemainingSec)
+                                  : SLEEP_OPTIONS.find((s) => s.id === sleepOption)?.label}{" "}
+                                ›
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={toggleLoop}
+                            >
+                              <span>Loop Video</span>
+                              <span className="settings-val">{loop ? "On" : "Off"}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={() => setShowStats((prev) => !prev)}
+                            >
+                              <span>Stream Stats</span>
+                              <span className="settings-val">{showStats ? "On" : "Off"}</span>
+                            </button>
+                          </>
+                        )}
+
+                        {settingsTab === "quality" && (
+                          <>
+                            <button
+                              type="button"
+                              className="settings-back"
+                              onClick={() => setSettingsTab("main")}
+                            >
+                              ‹ Resolution
+                            </button>
+                            {hlsLevels.length > 1 ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className={`speed-option ${selectedLevel === -1 ? "selected" : ""}`}
+                                  onClick={() => {
+                                    changeHlsLevel(-1);
+                                    setSettingsOpen(false);
+                                  }}
+                                >
+                                  <span>Auto ({resolutionLabel})</span>
+                                  {selectedLevel === -1 && <span className="speed-check">✓</span>}
+                                </button>
+                                {hlsLevels.map((lvl, idx) => (
+                                  <button
+                                    type="button"
+                                    key={`${lvl.height}-${idx}`}
+                                    className={`speed-option ${selectedLevel === idx ? "selected" : ""}`}
+                                    onClick={() => {
+                                      changeHlsLevel(idx);
+                                      setSettingsOpen(false);
+                                    }}
+                                  >
+                                    <span>{lvl.height}p</span>
+                                    {selectedLevel === idx && <span className="speed-check">✓</span>}
+                                  </button>
+                                ))}
+                              </>
+                            ) : (
+                              <div className="settings-info-block">
+                                <div className="speed-option selected">
+                                  <span>Original · {resolutionLabel}</span>
+                                  <span className="speed-check">✓</span>
+                                </div>
+                                <p>
+                                  {nativeSize.width
+                                    ? `Streaming native ${nativeSize.width}×${nativeSize.height} directly from cloud storage.`
+                                    : "Direct original cloud stream."}
+                                </p>
+                              </div>
+                            )}
+                          </>
+                        )}
+
+                        {settingsTab === "speed" && (
+                          <>
+                            <button
+                              type="button"
+                              className="settings-back"
+                              onClick={() => setSettingsTab("main")}
+                            >
+                              ‹ Playback Speed
+                            </button>
+                            {SPEED_RATES.map((rate) => (
+                              <button
+                                type="button"
+                                key={rate}
+                                className={`speed-option ${speed === rate ? "selected" : ""}`}
+                                onClick={() => {
+                                  changeSpeed(rate);
+                                  setSettingsOpen(false);
+                                }}
+                              >
+                                <span>{rate === 1 ? "Normal" : `${rate}x`}</span>
+                                {speed === rate && <span className="speed-check">✓</span>}
+                              </button>
+                            ))}
+                          </>
+                        )}
+
+                        {settingsTab === "picture" && (
+                          <>
+                            <button
+                              type="button"
+                              className="settings-back"
+                              onClick={() => setSettingsTab("main")}
+                            >
+                              ‹ Picture Mode
+                            </button>
+                            {PICTURE_PRESETS.map((preset) => (
+                              <button
+                                type="button"
+                                key={preset.id}
+                                className={`speed-option ${picturePreset === preset.id ? "selected" : ""}`}
+                                onClick={() => {
+                                  setPicturePreset(preset.id);
+                                  showToast(`${preset.label} mode`);
+                                  setSettingsOpen(false);
+                                }}
+                              >
+                                <span>{preset.label}</span>
+                                {picturePreset === preset.id && <span className="speed-check">✓</span>}
+                              </button>
+                            ))}
+                          </>
+                        )}
+
+                        {settingsTab === "sleep" && (
+                          <>
+                            <button
+                              type="button"
+                              className="settings-back"
+                              onClick={() => setSettingsTab("main")}
+                            >
+                              ‹ Sleep Timer
+                            </button>
+                            {SLEEP_OPTIONS.map((opt) => (
+                              <button
+                                type="button"
+                                key={opt.id}
+                                className={`speed-option ${sleepOption === opt.id ? "selected" : ""}`}
+                                onClick={() => {
+                                  handleSelectSleep(opt.id);
+                                  setSettingsOpen(false);
+                                }}
+                              >
+                                <span>{opt.label}</span>
+                                {sleepOption === opt.id && <span className="speed-check">✓</span>}
+                              </button>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    className={`desktop-only ${theaterMode ? "active-icon" : ""}`}
+                    onClick={() => setTheaterMode((prev) => !prev)}
+                    title="Theater Mode (T)"
+                    aria-label="Toggle theater mode"
+                  >
+                    <Icon name="theater" />
+                  </button>
+
+                  {pipSupported && (
+                    <button
+                      type="button"
+                      className="desktop-only"
+                      onClick={togglePiP}
+                      title="Picture in Picture (P)"
+                      aria-label="Picture in Picture"
+                    >
+                      <Icon name="pip" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="fullscreen-button"
+                    onClick={toggleFullscreen}
+                    title="Fullscreen (F)"
+                    aria-label="Toggle fullscreen"
+                  >
+                    <Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} />
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
-      {videoMeta?.description && (
-        <div className="cinema-description">
-          <h3>About this video</h3>
-          <p>{videoMeta.description}</p>
+      {(prevVideo || nextVideo || videoMeta?.description) && (
+        <div className="cinema-details-bar">
+          {videoMeta?.description && (
+            <div className="cinema-description">
+              <h3>About this video</h3>
+              <p>{videoMeta.description}</p>
+            </div>
+          )}
+
+          {(prevVideo || nextVideo) && (
+            <div className="cinema-playlist-nav">
+              {prevVideo && (
+                <button
+                  type="button"
+                  className="playlist-nav-btn"
+                  onClick={() => navigate(`/watch/${prevVideo.id}`)}
+                >
+                  ← Previous: {prevVideo.title}
+                </button>
+              )}
+              {nextVideo && (
+                <button
+                  type="button"
+                  className="playlist-nav-btn primary"
+                  onClick={() => navigate(`/watch/${nextVideo.id}`)}
+                >
+                  Next: {nextVideo.title} →
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       <div className="cinema-footer">
         <span>
-          Desktop: Space/K Play · ←/→ or J/L Seek · ↑/↓ Volume · Z Fill · P PiP · F Fullscreen · M Mute
+          Desktop: Space/K Play · ←/→ Seek · 0-9 Jump · ↑/↓ Vol · Z Fit · T Theater · P PiP · F Fullscreen · &lt;/&gt; Speed
         </span>
         <span>
-          Mobile: Tap for controls · Double-tap sides to seek ±10s
+          Mobile: Tap for controls · Double-tap sides ±10s · Lock button prevents accidental taps
         </span>
       </div>
     </div>
