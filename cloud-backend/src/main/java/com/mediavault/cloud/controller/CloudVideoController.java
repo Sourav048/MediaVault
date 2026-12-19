@@ -56,6 +56,7 @@ public class CloudVideoController {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(8))
+            .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
     public CloudVideoController(
@@ -428,25 +429,47 @@ public class CloudVideoController {
         String encoded = URLEncoder.encode(q, StandardCharsets.UTF_8);
         if (!"series".equalsIgnoreCase(type)) {
             try {
-                String itunesUrl = "https://itunes.apple.com/search?term=" + encoded + "&media=movie&entity=movie&limit=6";
-                HttpRequest req = HttpRequest.newBuilder(URI.create(itunesUrl)).timeout(Duration.ofSeconds(8)).GET().build();
-                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() == 200) {
-                    JsonNode root = objectMapper.readTree(resp.body());
-                    for (JsonNode item : root.path("results")) {
-                        String title = item.path("trackName").asText("");
-                        if (title.isEmpty()) continue;
-                        Integer year = parseYear(item.path("releaseDate").asText(""));
-                        String art = item.path("artworkUrl100").asText("").replace("100x100bb", "600x900bb");
-                        String desc = item.path("longDescription").asText(item.path("shortDescription").asText(""));
-                        Map<String, Object> entry = new LinkedHashMap<>();
-                        entry.put("title", title);
-                        entry.put("releaseYear", year);
-                        entry.put("category", "Movies");
-                        entry.put("description", desc);
-                        entry.put("posterUrl", art);
-                        entry.put("source", "iTunes");
-                        results.add(entry);
+                String slug = q.toLowerCase(Locale.ROOT)
+                        .replaceAll("[^a-z0-9]+", "_")
+                        .replaceAll("^_+|_+$", "");
+                if (!slug.isEmpty()) {
+                    char first = slug.charAt(0);
+                    String imdbUrl = "https://v3.sg.media-imdb.com/suggestion/" + first + "/" + slug + ".json";
+                    HttpRequest req = HttpRequest.newBuilder(URI.create(imdbUrl))
+                            .timeout(Duration.ofSeconds(8))
+                            .header("User-Agent", "MediaVault/1.0")
+                            .GET()
+                            .build();
+                    HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                    if (resp.statusCode() == 200) {
+                        JsonNode root = objectMapper.readTree(resp.body());
+                        int added = 0;
+                        for (JsonNode item : root.path("d")) {
+                            String qid = item.path("qid").asText("");
+                            if (!"movie".equalsIgnoreCase(qid) && !"tvMovie".equalsIgnoreCase(qid)) continue;
+                            String title = item.path("l").asText("");
+                            if (title.isEmpty()) continue;
+                            int y = item.path("y").asInt(0);
+                            Integer year = (y >= 1900 && y <= 2100) ? y : null;
+                            String art = item.path("i").path("imageUrl").asText("");
+                            String stars = item.path("s").asText("");
+                            String desc = stars.isEmpty() ? "" : "Starring: " + stars;
+                            if (added == 0) {
+                                String wiki = fetchWikipediaSummary(title, year);
+                                if (!wiki.isEmpty()) {
+                                    desc = stars.isEmpty() ? wiki : (wiki + "\n\nStarring: " + stars);
+                                }
+                            }
+                            Map<String, Object> entry = new LinkedHashMap<>();
+                            entry.put("title", title);
+                            entry.put("releaseYear", year);
+                            entry.put("category", "Movies");
+                            entry.put("description", desc);
+                            entry.put("posterUrl", art);
+                            entry.put("source", "IMDb");
+                            results.add(entry);
+                            if (++added >= 6) break;
+                        }
                     }
                 }
             } catch (Exception ignored) {}
@@ -495,6 +518,37 @@ public class CloudVideoController {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private String fetchWikipediaSummary(String title, Integer year) {
+        if (title == null || title.isBlank()) return "";
+        List<String> candidates = new ArrayList<>();
+        String base = title.trim().replace(' ', '_');
+        if (year != null) {
+            candidates.add(base + "_(" + year + "_film)");
+        }
+        candidates.add(base + "_(film)");
+        candidates.add(base);
+        for (String page : candidates) {
+            try {
+                String wikiUrl = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+                        + URLEncoder.encode(page, StandardCharsets.UTF_8).replace("+", "%20");
+                HttpRequest req = HttpRequest.newBuilder(URI.create(wikiUrl))
+                        .timeout(Duration.ofSeconds(4))
+                        .header("User-Agent", "MediaVault/1.0")
+                        .GET()
+                        .build();
+                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 200) {
+                    JsonNode root = objectMapper.readTree(resp.body());
+                    String type = root.path("type").asText("");
+                    if ("disambiguation".equalsIgnoreCase(type)) continue;
+                    String extract = root.path("extract").asText("").trim();
+                    if (!extract.isEmpty()) return extract;
+                }
+            } catch (Exception ignored) {}
+        }
+        return "";
     }
 
     private ResponseEntity<?> saveVideoRecord(
