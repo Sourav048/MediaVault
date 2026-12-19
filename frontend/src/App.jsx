@@ -10,6 +10,7 @@ import {
   deleteVideo,
   uploadCloudVideo,
   verifyOwnerKey,
+  getThumbnailUrl,
 } from "./services/api";
 
 import VideoPlayer from "./pages/VideoPlayer";
@@ -23,14 +24,15 @@ function VideoCard({ video, index, onRemove, isOwner }) {
     "gradient-orange",
     "gradient-green",
   ];
+  const thumbnailUrl = getThumbnailUrl(video);
 
   return (
     <div className="video-card">
       <Link to={`/watch/${video.id}`} className="video-card-link">
         <div className={`video-thumbnail ${gradients[index % gradients.length]}`}>
-          {video.storageType !== "CLOUD" && (
+          {thumbnailUrl && (
             <img
-              src={`/api/videos/${video.id}/thumbnail`}
+              src={thumbnailUrl}
               alt={video.title}
               className="video-thumbnail-image"
               loading="lazy"
@@ -310,6 +312,47 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     }
   };
 
+  const captureVideoThumbnail = (file) => new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    let settled = false;
+    const finish = (blob) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(url);
+      resolve(blob);
+    };
+    const timer = setTimeout(() => finish(null), 3500);
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    video.onloadedmetadata = () => {
+      const targetTime = Number.isFinite(video.duration) && video.duration > 1.5
+        ? Math.min(2, video.duration * 0.1)
+        : 0;
+      video.currentTime = targetTime;
+    };
+    video.onseeked = () => {
+      try {
+        if (!video.videoWidth || !video.videoHeight) return finish(null);
+        const width = Math.min(480, video.videoWidth);
+        const height = Math.max(1, Math.round((video.videoHeight / video.videoWidth) * width));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        canvas.getContext("2d")?.drawImage(video, 0, 0, width, height);
+        canvas.toBlob((blob) => finish(blob), "image/jpeg", 0.8);
+      } catch {
+        finish(null);
+      }
+    };
+    video.onerror = () => finish(null);
+    video.src = url;
+  });
+
   const handleCloudUpload = async (e) => {
     e.preventDefault();
     if (!uploadFiles.length) {
@@ -328,10 +371,12 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
       for (let index = 0; index < uploadFiles.length; index++) {
         const file = uploadFiles[index];
         const baseProgress = (index / uploadFiles.length) * 100;
+        const thumbnailBlob = await captureVideoThumbnail(file);
         await uploadCloudVideo(
           file,
           { title: file.name.replace(/\.[^.]+$/, ""), description: uploadDescription, category: uploadCategory },
-          (percent) => setUploadProgress(Math.round(baseProgress + percent / uploadFiles.length))
+          (percent) => setUploadProgress(Math.round(baseProgress + percent / uploadFiles.length)),
+          thumbnailBlob
         );
         completed++;
       }

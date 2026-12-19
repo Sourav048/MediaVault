@@ -23,9 +23,16 @@ public class B2StorageService {
     public void upload(String key, InputStream input, long size, String contentType) {
         s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(), RequestBody.fromInputStream(input, size));
     }
+    public void uploadBytes(String key, byte[] bytes, String contentType) {
+        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(), RequestBody.fromBytes(bytes));
+    }
     public String signedPlaybackUrl(String key, String contentType) {
         GetObjectRequest get=GetObjectRequest.builder().bucket(bucket).key(key).responseContentType(contentType).build();
         return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofMinutes(30)).getObjectRequest(get).build()).url().toString();
     }
-    public void delete(String key) { s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build()); }
+    public void delete(String key) {
+        if (key != null && !key.isBlank()) {
+            s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
+        }
+    }
 }

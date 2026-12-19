@@ -41,12 +41,25 @@ export const getAllVideos = async () => {
 };
 
 
-export const uploadCloudVideo = async (file, metadata = {}, onProgress) => {
+export const getThumbnailUrl = (video) => {
+  if (!video) return "";
+  if (isCloudId(video.id) || video.storageType === "CLOUD") {
+    if (video.thumbnailUrl) return video.thumbnailUrl;
+    const cloudBase = (import.meta.env.VITE_CLOUD_API_URL || "").replace(/\/$/, "");
+    return cloudBase ? `${cloudBase}/api/videos/${rawId(video.id)}/thumbnail` : "";
+  }
+  return `/api/videos/${video.id}/thumbnail`;
+};
+
+export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnailBlob = null) => {
   if (!import.meta.env.VITE_CLOUD_API_URL) {
     throw new Error("Cloud API is not configured. Set VITE_CLOUD_API_URL in the frontend deployment.");
   }
   const form = new FormData();
   form.append("file", file);
+  if (thumbnailBlob) {
+    form.append("thumbnail", thumbnailBlob, "thumbnail.jpg");
+  }
   form.append("title", metadata.title || file.name);
   form.append("description", metadata.description || "");
   form.append("category", metadata.category || "Uncategorized");
