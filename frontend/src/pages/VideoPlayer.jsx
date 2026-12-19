@@ -401,6 +401,8 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
   const smoothSinceRef = useRef(0);
   const lastQualitySwitchAtRef = useRef(0);
   const switchingQualityRef = useRef(false);
+  const streamRecoveryAttemptsRef = useRef(0);
+  const recoveringStreamRef = useRef(false);
   const switchStreamRef = useRef(null);
 
   const [status, setStatus] = useState("Loading video...");
@@ -1412,6 +1414,9 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
     const onPlaying = () => {
       setBuffering(false);
       clearTimeout(stallTimerRef.current);
+      if (recoveringStreamRef.current) {
+        recoveringStreamRef.current = false;
+      }
       if (!smoothSinceRef.current) {
         smoothSinceRef.current = Date.now();
       }
@@ -1493,9 +1498,57 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
 
     const onVideoError = () => {
       if (!video.getAttribute("src")) return;
+      const wasPlayingOrLoaded =
+        realCurrentTimeRef.current > 2 ||
+        video.videoWidth > 0 ||
+        sourceSizeRef.current.width > 0;
+
+      if (
+        isCloudId(id) &&
+        wasPlayingOrLoaded &&
+        !activeHlsSessionRef.current.id &&
+        !recoveringStreamRef.current &&
+        streamRecoveryAttemptsRef.current < 2 &&
+        switchStreamRef.current
+      ) {
+        recoveringStreamRef.current = true;
+        streamRecoveryAttemptsRef.current += 1;
+        const resumePos = realCurrentTimeRef.current;
+        setError("");
+        setBuffering(true);
+        setStatus("Refreshing stream link...");
+        showToast("Refreshing stream connection...");
+        getPlaybackInfo(id)
+          .then((fresh) => {
+            if (!fresh?.streamUrl) throw new Error("Empty stream URL");
+            if (playbackInfoRef.current) {
+              playbackInfoRef.current.streamUrl = fresh.streamUrl;
+            }
+            const targetTier =
+              activeTierHeightRef.current ||
+              playbackInfoRef.current?.sourceTierHeight ||
+              0;
+            return switchStreamRef.current({
+              targetTier,
+              startTime: resumePos,
+              autoPlay: true,
+            });
+          })
+          .catch(() => {
+            recoveringStreamRef.current = false;
+            setBuffering(false);
+            setError(
+              `Stream connection interrupted at ${formatTime(resumePos)}. Reload the page to resume.`
+            );
+            setStatus("Playback paused");
+          });
+        return;
+      }
+
       const code = video.error?.code;
-      const msg =
-        code === 4
+      const msg = wasPlayingOrLoaded
+        ? `Stream connection interrupted at ${formatTime(realCurrentTimeRef.current)}. Reload the page to resume.`
+        : code === 4
           ? "This video format or codec is not supported by your browser. Cloud playback requires browser-compatible formats such as MP4 (H.264/AAC) or WebM."
           : "Unable to play this video stream. Try reloading the page.";
       setError(msg);
@@ -1980,6 +2033,8 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         lastActiveSubtitleRef.current = "";
         stallTimestampsRef.current = [];
         smoothSinceRef.current = 0;
+        streamRecoveryAttemptsRef.current = 0;
+        recoveringStreamRef.current = false;
 
         const playback = await getPlaybackInfo(id);
         if (cancelled) return;
@@ -2038,7 +2093,6 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           const saved = Math.max(localSaved, serverSaved);
           if (saved > 5 && (!probedDur || saved < probedDur - 8)) {
             startAt = saved;
-            resumeAppliedRef.current = true;
             setResumedFrom(saved);
           }
 
@@ -2048,6 +2102,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
             : srcTier;
 
           if (isCloudId(id) && initialTier > 0 && initialTier < srcTier) {
+            if (startAt > 0) resumeAppliedRef.current = true;
             await switchCloudStream({
               targetTier: initialTier,
               startTime: startAt,

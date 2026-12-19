@@ -140,7 +140,7 @@ public class B2StorageService {
     }
     public String signedPlaybackUrl(String key, String contentType) {
         GetObjectRequest get=GetObjectRequest.builder().bucket(bucket).key(key).responseContentType(contentType).build();
-        return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofMinutes(30)).getObjectRequest(get).build()).url().toString();
+        return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofHours(12)).getObjectRequest(get).build()).url().toString();
     }
     public String signedDownloadUrl(String key, String contentType, String filename) {
         String safeName = (filename == null || filename.isBlank() ? "video" : filename)
@@ -151,7 +151,7 @@ public class B2StorageService {
                 .responseContentType(contentType)
                 .responseContentDisposition("attachment; filename=\"" + safeName + "\"")
                 .build();
-        return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofMinutes(30)).getObjectRequest(get).build()).url().toString();
+        return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofHours(6)).getObjectRequest(get).build()).url().toString();
     }
     public void delete(String key) {
         if (key != null && !key.isBlank()) {
