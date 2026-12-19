@@ -1095,8 +1095,11 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   const handleSaveQuota = async (e) => {
     e.preventDefault();
     const parsed = Number(quotaInputGb);
-    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100000) {
-      setStorageError("Enter a valid storage limit between 0.1 and 100000 GB.");
+    const hardMaxGb = storageInfo?.hardMaxBytes
+      ? Number((storageInfo.hardMaxBytes / 1_073_741_824).toFixed(2))
+      : 9.17;
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > hardMaxGb) {
+      setStorageError(`Free-tier lock: enter a limit between 0.1 and ${hardMaxGb} GB (keeps total under 10 GB so $0.00 is charged).`);
       return;
     }
     setSavingQuota(true);
@@ -1244,6 +1247,12 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
       setError("Choose at least one video file to upload.");
       return;
     }
+    if (exceedsRemaining) {
+      setError(
+        `Upload blocked to keep your account at $0.00: selected files (${formatCloudBytes(selectedTotalBytes)}) exceed your remaining ${formatCloudBytes(storageInfo.remainingBytes)} free-tier space.`
+      );
+      return;
+    }
 
     setUploading(true);
     setBusy(true);
@@ -1357,8 +1366,8 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
               <h3>Cloud Storage</h3>
               <p className="manager-hint">
                 {storageInfo
-                  ? `Backblaze B2 bucket: ${storageInfo.bucket} · ${storageInfo.objectCount} file(s)`
-                  : "Live storage usage from Backblaze B2."}
+                  ? `${storageInfo.provider || "Cloud"} bucket: ${storageInfo.bucket} · ${storageInfo.objectCount} file(s)`
+                  : "Live storage usage from cloud bucket."}
               </p>
             </div>
             <div className="storage-actions">
@@ -1383,13 +1392,15 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
 
           {editingQuota && (
             <form onSubmit={handleSaveQuota} className="storage-quota-form">
-              <label htmlFor="storage-quota-gb">Total storage limit (GB):</label>
+              <label htmlFor="storage-quota-gb">
+                Total storage limit (max {storageInfo?.hardMaxBytes ? Number((storageInfo.hardMaxBytes / 1_073_741_824).toFixed(2)) : 9.17} GB):
+              </label>
               <input
                 id="storage-quota-gb"
                 type="number"
                 step="0.01"
                 min="0.1"
-                max="100000"
+                max={storageInfo?.hardMaxBytes ? Number((storageInfo.hardMaxBytes / 1_073_741_824).toFixed(2)) : 9.17}
                 value={quotaInputGb}
                 onChange={(e) => setQuotaInputGb(e.target.value)}
                 disabled={savingQuota}
@@ -1403,7 +1414,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
           {storageError && <div className="manager-error">{storageError}</div>}
 
           {storageLoading && !storageInfo ? (
-            <p className="manager-hint">Checking Backblaze B2 bucket usage...</p>
+            <p className="manager-hint">Checking cloud bucket usage...</p>
           ) : storageInfo ? (
             <>
               <div
@@ -1425,7 +1436,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
                   <span className="storage-stat-label">Total Limit</span>
                   <strong className="storage-stat-value">{formatCloudBytes(storageInfo.quotaBytes)}</strong>
                   <span className="storage-stat-sub">
-                    {storageInfo.quotaBytes === 10_000_000_000 ? "10 GB B2 free cap" : "Configured B2 cap"}
+                    Hard free-tier lock (stays under 10 GB)
                   </span>
                 </div>
 
@@ -1453,7 +1464,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
 
       <div className="manager-panel">
         <h3>Upload videos to cloud</h3>
-        <p className="manager-hint">Videos upload directly to Backblaze B2 in chunks and filenames are auto-cleaned for your library.</p>
+        <p className="manager-hint">Videos upload directly to cloud storage in chunks. Uploads over your free-tier limit are strictly blocked.</p>
         <form onSubmit={handleCloudUpload} className="cloud-upload-form">
           <label className="upload-label" htmlFor="cloud-video-files">Choose video files</label>
           <input
@@ -1472,8 +1483,8 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
           )}
           {exceedsRemaining && (
             <div className="storage-warning" role="alert">
-              Selected files ({formatCloudBytes(selectedTotalBytes)}) exceed your remaining{" "}
-              {formatCloudBytes(storageInfo.remainingBytes)} storage limit. Free up space, enable billing on B2, or update your limit.
+              Upload blocked to keep your bill at $0.00: selected files ({formatCloudBytes(selectedTotalBytes)}) exceed your remaining{" "}
+              {formatCloudBytes(storageInfo.remainingBytes)} free-tier space. Delete an existing video first to free space.
             </div>
           )}
           {uploadFiles.length === 1 && (
@@ -1569,7 +1580,9 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
 
           <label className="upload-label" htmlFor="upload-description">Description (optional)</label>
           <textarea id="upload-description" value={uploadDescription} onChange={(e) => setUploadDescription(e.target.value)} placeholder="Add a description for these videos" rows="3" />
-          <button className="primary-button" disabled={busy || uploadFiles.length === 0}>{uploading ? `Uploading ${uploadProgress}%` : "Upload to Cloud"}</button>
+          <button className="primary-button" disabled={busy || uploadFiles.length === 0 || exceedsRemaining}>
+            {exceedsRemaining ? "Storage Limit Reached" : uploading ? `Uploading ${uploadProgress}%` : "Upload to Cloud"}
+          </button>
           {uploading && <progress className="upload-progress" max="100" value={uploadProgress} />}
         </form>
       </div>

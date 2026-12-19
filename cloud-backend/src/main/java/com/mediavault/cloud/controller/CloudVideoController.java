@@ -52,6 +52,7 @@ public class CloudVideoController {
     private final B2StorageService storage;
     private final String adminKey;
     private final long defaultQuotaBytes;
+    private final long hardMaxQuotaBytes;
     private final String tmdbApiKey;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -64,13 +65,15 @@ public class CloudVideoController {
             CloudSettingsRepository settingsRepository,
             B2StorageService storage,
             @Value("${mediavault.admin-key}") String adminKey,
-            @Value("${mediavault.b2.quota-bytes:10000000000}") long defaultQuotaBytes,
+            @Value("${mediavault.b2.quota-bytes:9850000000}") long defaultQuotaBytes,
+            @Value("${mediavault.storage.hard-max-bytes:9850000000}") long hardMaxQuotaBytes,
             @Value("${TMDB_API_KEY:}") String tmdbApiKey) {
         this.repository = repository;
         this.settingsRepository = settingsRepository;
         this.storage = storage;
         this.adminKey = adminKey;
-        this.defaultQuotaBytes = defaultQuotaBytes > 0 ? defaultQuotaBytes : 10_000_000_000L;
+        this.defaultQuotaBytes = defaultQuotaBytes > 0 ? defaultQuotaBytes : 9_850_000_000L;
+        this.hardMaxQuotaBytes = hardMaxQuotaBytes > 0 ? hardMaxQuotaBytes : 9_850_000_000L;
         this.tmdbApiKey = tmdbApiKey == null ? "" : tmdbApiKey.trim();
     }
 
@@ -132,6 +135,10 @@ public class CloudVideoController {
         if (file.getSize() > 5L * 1024 * 1024 * 1024) {
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Single-request uploads are limited to 5 GB.");
         }
+        long extraBytes = (thumbnail != null && !thumbnail.isEmpty() ? thumbnail.getSize() : 0L)
+                + (subtitleFiles == null ? 0L : subtitleFiles.stream().filter(s -> s != null && !s.isEmpty()).mapToLong(MultipartFile::getSize).sum());
+        assertQuotaAvailable(file.getSize() + extraBytes);
+
         String original = file.getOriginalFilename() == null ? "video" : file.getOriginalFilename();
         String safe = original.replaceAll("[^A-Za-z0-9._-]", "_");
         String uuid = UUID.randomUUID().toString();
@@ -167,6 +174,7 @@ public class CloudVideoController {
         if (size <= 0 || size > 100L * 1024 * 1024 * 1024) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File size must be between 1 byte and 100 GB.");
         }
+        assertQuotaAvailable(size);
 
         String safe = original.replaceAll("[^A-Za-z0-9._-]", "_");
         String uuid = UUID.randomUUID().toString();
@@ -250,14 +258,26 @@ public class CloudVideoController {
                     partsJson, new TypeReference<List<B2StorageService.UploadedPart>>() {}
             );
             if (parts.isEmpty() || parts.stream().anyMatch(p -> p.eTag() == null || p.eTag().isBlank())) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing part ETag from Backblaze B2 upload.");
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing part ETag from cloud storage upload.");
             }
             storage.completeMultipartUpload(objectKey, uploadId, parts);
         } else if (!storage.objectExists(objectKey)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Uploaded video object was not found in storage.");
         }
 
-        return saveVideoRecord(uuid, objectKey, original, type, size, title, description, category,
+        long extraBytes = (thumbnail != null && !thumbnail.isEmpty() ? thumbnail.getSize() : 0L)
+                + (subtitleFiles == null ? 0L : subtitleFiles.stream().filter(s -> s != null && !s.isEmpty()).mapToLong(MultipartFile::getSize).sum());
+        long effectiveQuota = resolveEffectiveQuotaBytes();
+        B2StorageService.BucketStats statsAfterUpload = storage.getBucketStats(true);
+        if (statsAfterUpload.totalBytes() + extraBytes > effectiveQuota) {
+            storage.delete(objectKey);
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                    "Upload exceeded your free-tier storage limit and was automatically removed so no charges occur.");
+        }
+        long verifiedSize = storage.objectSize(objectKey);
+        long finalSize = verifiedSize > 0 ? verifiedSize : size;
+
+        return saveVideoRecord(uuid, objectKey, original, type, finalSize, title, description, category,
                 seriesTitle, seasonNumber, episodeNumber, releaseYear, posterUrl, thumbnail, subtitleFiles);
     }
 
@@ -311,6 +331,7 @@ public class CloudVideoController {
             if (thumbnail.getSize() > 5L * 1024 * 1024) {
                 throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Poster image is limited to 5 MB.");
             }
+            assertQuotaAvailable(thumbnail.getSize());
             String oldThumbKey = v.getThumbnailKey();
             String newThumbKey = "thumbnails/" + v.getId() + "-" + System.currentTimeMillis() + ".jpg";
             storage.uploadBytes(newThumbKey, thumbnail.getBytes(),
@@ -655,32 +676,63 @@ public class CloudVideoController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Storage limit must be between 0.1 and 100000 GB.");
         }
         long quotaBytes = Math.max(1L, Math.round(quotaGb * 1_073_741_824.0));
+        if (hardMaxQuotaBytes > 0 && quotaBytes > hardMaxQuotaBytes) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, String.format(
+                    Locale.US,
+                    "Limit locked at %.2f GB max (%.2f GB decimal) so storage stays strictly inside the 10 GB free tier ($0.00).",
+                    hardMaxQuotaBytes / 1_073_741_824.0,
+                    hardMaxQuotaBytes / 1_000_000_000.0
+            ));
+        }
         settingsRepository.save(new CloudSettings(STORAGE_SETTINGS_ID, quotaBytes));
         return buildStorageSummary();
     }
 
-    private Map<String, Object> buildStorageSummary() {
-        long quotaBytes = settingsRepository.findById(STORAGE_SETTINGS_ID)
+    private long resolveEffectiveQuotaBytes() {
+        long configured = settingsRepository.findById(STORAGE_SETTINGS_ID)
                 .map(CloudSettings::getQuotaBytes)
                 .filter(q -> q > 0)
                 .orElse(defaultQuotaBytes);
+        return hardMaxQuotaBytes > 0 ? Math.min(configured, hardMaxQuotaBytes) : configured;
+    }
+
+    private void assertQuotaAvailable(long incomingBytes) {
+        long effectiveQuota = resolveEffectiveQuotaBytes();
+        B2StorageService.BucketStats stats = storage.getBucketStats(true);
+        long used = stats.totalBytes();
+        if (used + Math.max(0L, incomingBytes) > effectiveQuota) {
+            double neededGb = incomingBytes / 1_073_741_824.0;
+            double leftGb = Math.max(0L, effectiveQuota - used) / 1_073_741_824.0;
+            double limitGb = effectiveQuota / 1_073_741_824.0;
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, String.format(
+                    Locale.US,
+                    "Upload blocked to stay inside your free tier: needs %.2f GB, but only %.2f GB remains under your %.2f GB limit.",
+                    neededGb, leftGb, limitGb
+            ));
+        }
+    }
+
+    private Map<String, Object> buildStorageSummary() {
+        long quotaBytes = resolveEffectiveQuotaBytes();
         B2StorageService.BucketStats stats = storage.getBucketStats();
         long usedBytes = stats.totalBytes();
         long remainingBytes = Math.max(0L, quotaBytes - usedBytes);
         double usedPercent = quotaBytes > 0 ? Math.min(100.0, (usedBytes * 100.0) / quotaBytes) : 0.0;
         long videoCount = repository.count();
 
-        return Map.of(
-                "bucket", storage.getBucketName(),
-                "quotaBytes", quotaBytes,
-                "usedBytes", usedBytes,
-                "remainingBytes", remainingBytes,
-                "videoBytes", stats.videoBytes(),
-                "assetBytes", stats.assetBytes(),
-                "videoCount", videoCount,
-                "objectCount", stats.objectCount(),
-                "usedPercent", Math.round(usedPercent * 10.0) / 10.0
-        );
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("provider", storage.getProviderName());
+        summary.put("bucket", storage.getBucketName());
+        summary.put("quotaBytes", quotaBytes);
+        summary.put("hardMaxBytes", hardMaxQuotaBytes);
+        summary.put("usedBytes", usedBytes);
+        summary.put("remainingBytes", remainingBytes);
+        summary.put("videoBytes", stats.videoBytes());
+        summary.put("assetBytes", stats.assetBytes());
+        summary.put("videoCount", videoCount);
+        summary.put("objectCount", stats.objectCount());
+        summary.put("usedPercent", Math.round(usedPercent * 10.0) / 10.0);
+        return summary;
     }
 
     @GetMapping("/{id}/thumbnail")
@@ -768,6 +820,7 @@ public class CloudVideoController {
         if (file.getSize() > 10L * 1024 * 1024) {
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Subtitle file is limited to 10 MB.");
         }
+        assertQuotaAvailable(file.getSize());
         String orig = file.getOriginalFilename() == null ? "Subtitles" : file.getOriginalFilename();
         String finalLabel = label.isBlank() ? orig.replaceFirst("\\.[^.]+$", "").trim() : label.trim();
         if (finalLabel.isEmpty()) finalLabel = "Subtitles";

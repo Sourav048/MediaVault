@@ -164,7 +164,7 @@ export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnai
           loadedByPart[idx] = end - start;
           reportProgress();
           if (!eTag) {
-            throw new Error("Backblaze B2 did not expose ETag header for uploaded part.");
+            throw new Error("Cloud storage did not expose ETag header for uploaded part.");
           }
           completedParts.push({ partNumber: part.partNumber, eTag });
         }

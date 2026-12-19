@@ -1,11 +1,11 @@
 package com.mediavault.cloud.service;
 
+import com.mediavault.cloud.config.StorageConfig.ResolvedStorage;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -32,16 +32,44 @@ public class B2StorageService {
     public record BucketStats(long totalBytes, long videoBytes, long assetBytes, long objectCount) {}
     public record UploadedPart(int partNumber, String eTag) {}
 
+    private static final long STATS_CACHE_TTL_MS = 20_000L;
+
     private final S3Client s3;
     private final S3Presigner presigner;
     private final String bucket;
-    public B2StorageService(S3Client s3, S3Presigner presigner, @Value("${mediavault.b2.bucket}") String bucket) {
-        this.s3=s3; this.presigner=presigner; this.bucket=bucket;
+    private final String providerName;
+    private volatile BucketStats cachedStats;
+    private volatile long cachedStatsAtMs;
+
+    public B2StorageService(S3Client s3, S3Presigner presigner, ResolvedStorage resolved) {
+        this.s3 = s3;
+        this.presigner = presigner;
+        this.bucket = resolved.bucket();
+        this.providerName = resolved.providerName();
     }
+
     public String getBucketName() {
         return bucket;
     }
+
+    public String getProviderName() {
+        return providerName;
+    }
+
+    public void invalidateStatsCache() {
+        this.cachedStats = null;
+        this.cachedStatsAtMs = 0L;
+    }
+
     public BucketStats getBucketStats() {
+        return getBucketStats(false);
+    }
+
+    public BucketStats getBucketStats(boolean forceRefresh) {
+        BucketStats snap = cachedStats;
+        if (!forceRefresh && snap != null && (System.currentTimeMillis() - cachedStatsAtMs) < STATS_CACHE_TTL_MS) {
+            return snap;
+        }
         long totalBytes = 0L;
         long videoBytes = 0L;
         long assetBytes = 0L;
@@ -59,8 +87,12 @@ public class B2StorageService {
                 }
             }
         }
-        return new BucketStats(totalBytes, videoBytes, assetBytes, objectCount);
+        BucketStats fresh = new BucketStats(totalBytes, videoBytes, assetBytes, objectCount);
+        this.cachedStats = fresh;
+        this.cachedStatsAtMs = System.currentTimeMillis();
+        return fresh;
     }
+
     public String signedPutUrl(String key, String contentType, Duration ttl) {
         PutObjectRequest put = PutObjectRequest.builder()
                 .bucket(bucket)
@@ -71,6 +103,7 @@ public class B2StorageService {
                 PutObjectPresignRequest.builder().signatureDuration(ttl).putObjectRequest(put).build()
         ).url().toString();
     }
+
     public String createMultipartUpload(String key, String contentType) {
         return s3.createMultipartUpload(
                 CreateMultipartUploadRequest.builder()
@@ -80,6 +113,7 @@ public class B2StorageService {
                         .build()
         ).uploadId();
     }
+
     public String signedUploadPartUrl(String key, String uploadId, int partNumber, Duration ttl) {
         UploadPartRequest partReq = UploadPartRequest.builder()
                 .bucket(bucket)
@@ -91,6 +125,7 @@ public class B2StorageService {
                 UploadPartPresignRequest.builder().signatureDuration(ttl).uploadPartRequest(partReq).build()
         ).url().toString();
     }
+
     public void completeMultipartUpload(String key, String uploadId, List<UploadedPart> parts) {
         List<CompletedPart> completedParts = parts.stream()
                 .sorted(Comparator.comparingInt(UploadedPart::partNumber))
@@ -107,7 +142,9 @@ public class B2StorageService {
                         .multipartUpload(CompletedMultipartUpload.builder().parts(completedParts).build())
                         .build()
         );
+        invalidateStatsCache();
     }
+
     public void abortMultipartUpload(String key, String uploadId) {
         if (key == null || key.isBlank() || uploadId == null || uploadId.isBlank()) return;
         s3.abortMultipartUpload(
@@ -118,6 +155,7 @@ public class B2StorageService {
                         .build()
         );
     }
+
     public boolean objectExists(String key) {
         try {
             s3.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).build());
@@ -126,22 +164,49 @@ public class B2StorageService {
             return false;
         }
     }
+
+    public long objectSize(String key) {
+        try {
+            Long len = s3.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).build()).contentLength();
+            return len == null ? 0L : len;
+        } catch (NoSuchKeyException e) {
+            return -1L;
+        }
+    }
+
     public void upload(String key, InputStream input, long size, String contentType) {
-        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(), RequestBody.fromInputStream(input, size));
+        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+                RequestBody.fromInputStream(input, size));
+        invalidateStatsCache();
     }
+
     public void uploadBytes(String key, byte[] bytes, String contentType) {
-        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(), RequestBody.fromBytes(bytes));
+        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+                RequestBody.fromBytes(bytes));
+        invalidateStatsCache();
     }
+
     public void uploadFile(String key, Path file, String contentType) {
-        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(), RequestBody.fromFile(file));
+        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+                RequestBody.fromFile(file));
+        invalidateStatsCache();
     }
+
     public byte[] downloadBytes(String key) {
         return s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray();
     }
+
     public String signedPlaybackUrl(String key, String contentType) {
-        GetObjectRequest get=GetObjectRequest.builder().bucket(bucket).key(key).responseContentType(contentType).build();
-        return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofHours(12)).getObjectRequest(get).build()).url().toString();
+        GetObjectRequest get = GetObjectRequest.builder()
+                .bucket(bucket)
+                .key(key)
+                .responseContentType(contentType)
+                .build();
+        return presigner.presignGetObject(
+                GetObjectPresignRequest.builder().signatureDuration(Duration.ofHours(12)).getObjectRequest(get).build()
+        ).url().toString();
     }
+
     public String signedDownloadUrl(String key, String contentType, String filename) {
         String safeName = (filename == null || filename.isBlank() ? "video" : filename)
                 .replaceAll("[^A-Za-z0-9._ -]", "_");
@@ -151,11 +216,15 @@ public class B2StorageService {
                 .responseContentType(contentType)
                 .responseContentDisposition("attachment; filename=\"" + safeName + "\"")
                 .build();
-        return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofHours(6)).getObjectRequest(get).build()).url().toString();
+        return presigner.presignGetObject(
+                GetObjectPresignRequest.builder().signatureDuration(Duration.ofHours(6)).getObjectRequest(get).build()
+        ).url().toString();
     }
+
     public void delete(String key) {
         if (key != null && !key.isBlank()) {
             s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
+            invalidateStatsCache();
         }
     }
 }
