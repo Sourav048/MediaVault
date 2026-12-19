@@ -483,6 +483,23 @@
   color: #f87171;
 }
 
+.loading-spinner {
+  width: 42px;
+  height: 42px;
+  margin: 0 auto;
+  border: 3px solid rgba(167, 139, 250, 0.22);
+  border-top-color: #a855f7;
+  border-right-color: #c084fc;
+  border-radius: 50%;
+  animation: mvSpin 0.85s linear infinite;
+}
+
+@keyframes mvSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* Video player */
 
 .player-page {

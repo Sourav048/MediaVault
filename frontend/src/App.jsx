@@ -534,6 +534,7 @@ function App() {
   const [videos, setVideos] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [slowWake, setSlowWake] = useState(false);
   const [loadError, setLoadError] = useState("");
 
   const [adminKey, setAdminKey] = useState(
@@ -607,13 +608,31 @@ function App() {
   };
 
   useEffect(() => {
+    let active = true;
+    const wakeTimer = setTimeout(() => {
+      if (active) setSlowWake(true);
+    }, 5000);
+
     getAllVideos()
-      .then(data => setVideos(data))
-      .catch(error => {
-        console.error("Error fetching videos:", error);
-        setLoadError("Unable to connect to your media library.");
+      .then((data) => {
+        if (active) setVideos(data);
       })
-      .finally(() => setLoading(false));
+      .catch((error) => {
+        console.error("Error fetching videos:", error);
+        if (active) setLoadError("Unable to connect to your media library.");
+      })
+      .finally(() => {
+        clearTimeout(wakeTimer);
+        if (active) {
+          setSlowWake(false);
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+      clearTimeout(wakeTimer);
+    };
   }, []);
 
   const filteredVideos = useMemo(() => {
@@ -711,9 +730,14 @@ function App() {
         </header>
 
         {loading ? (
-          <div className="empty-state">
-            <span>◌</span>
+          <div className="empty-state" role="status" aria-live="polite">
+            <div className="loading-spinner" aria-hidden="true" />
             <h3>Loading your library...</h3>
+            <p>
+              {slowWake
+                ? "Waking up the cloud server — this can take up to 60 seconds on a cold start."
+                : "Fetching your videos from cloud storage."}
+            </p>
           </div>
         ) : loadError ? (
           <div className="empty-state error-state">

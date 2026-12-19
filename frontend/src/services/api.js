@@ -22,20 +22,34 @@ export const verifyOwnerKey = async (key) => {
   return { authenticated: true };
 };
 
+const fetchCloudVideosWithRetry = async (retries = 2) => {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return (await cloudApi.get("/api/videos", { timeout: 65000 })).data;
+    } catch (err) {
+      const status = err.response?.status;
+      const transient = !status || status === 502 || status === 503 || status === 504;
+      if (!transient || attempt === retries) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    }
+  }
+  return [];
+};
+
 export const getAllVideos = async () => {
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
   const cloudBase = (import.meta.env.VITE_CLOUD_API_URL || "").replace(/\/$/, "");
   // On a cloud-only deployment both variables may point to the same service.
   // Do not fetch the same /api/videos collection twice or mislabel cloud IDs.
   if (cloudBase && apiBase === cloudBase) {
-    return (await cloudApi.get("/api/videos")).data;
+    return fetchCloudVideosWithRetry();
   }
   const [localResult, cloudResult] = await Promise.allSettled([
-    api.get("/videos"),
-    cloudBase ? cloudApi.get("/api/videos") : Promise.resolve({ data: [] }),
+    api.get("/videos", { timeout: 15000 }),
+    cloudBase ? fetchCloudVideosWithRetry() : Promise.resolve([]),
   ]);
   const local = localResult.status === "fulfilled" ? localResult.value.data.map(v => ({ ...v, storageType: "LOCAL" })) : [];
-  const cloud = cloudResult.status === "fulfilled" ? cloudResult.value.data : [];
+  const cloud = cloudResult.status === "fulfilled" ? cloudResult.value : [];
   if (localResult.status === "rejected" && cloudResult.status === "rejected") throw localResult.reason;
   return [...cloud, ...local].sort((a,b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0));
 };
