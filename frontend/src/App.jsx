@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useState } from "react";
 import { Routes, Route, NavLink, Link } from "react-router-dom";
 
 import {
@@ -36,7 +36,7 @@ function VideoCard({ video, index, onRemove, isOwner }) {
             }}
           />
 
-          <span className="play-icon">▶</span>
+          <span className="play-icon">â–¶</span>
 
           <span className="thumbnail-category">
             {video.category || "Video"}
@@ -74,7 +74,7 @@ function VideoLibrary({ videos, title, onRemove, isOwner }) {
 
       {videos.length === 0 ? (
         <div className="empty-state">
-          <span>🎬</span>
+          <span>ðŸŽ¬</span>
           <h3>No videos found</h3>
           <p>Your collection is waiting for something to play.</p>
         </div>
@@ -116,7 +116,7 @@ function Home({ videos, onRemove, isOwner }) {
 
           {featured && (
             <Link to={`/watch/${featured.id}`} className="primary-button">
-              ▶ &nbsp; Start Watching
+              â–¶ &nbsp; Start Watching
             </Link>
           )}
         </div>
@@ -124,13 +124,13 @@ function Home({ videos, onRemove, isOwner }) {
         <div className="hero-decoration">
           <div className="hero-orbit orbit-one" />
           <div className="hero-orbit orbit-two" />
-          <div className="hero-symbol">▶</div>
+          <div className="hero-symbol">â–¶</div>
         </div>
       </section>
 
       <div className="stats-grid">
         <div className="stat-card">
-          <span className="stat-icon">🎬</span>
+          <span className="stat-icon">ðŸŽ¬</span>
           <div>
             <h3>{videos.length}</h3>
             <p>Total Videos</p>
@@ -138,7 +138,7 @@ function Home({ videos, onRemove, isOwner }) {
         </div>
 
         <div className="stat-card">
-          <span className="stat-icon">🎞️</span>
+          <span className="stat-icon">ðŸŽžï¸</span>
           <div>
             <h3>{videos.filter(v => v.category === "Movies").length}</h3>
             <p>Movies</p>
@@ -146,7 +146,7 @@ function Home({ videos, onRemove, isOwner }) {
         </div>
 
         <div className="stat-card">
-          <span className="stat-icon">📺</span>
+          <span className="stat-icon">ðŸ“º</span>
           <div>
             <h3>{videos.filter(v => v.category === "Series").length}</h3>
             <p>Series</p>
@@ -309,7 +309,7 @@ function ManageLibrary({ onScanComplete }) {
         <form onSubmit={handleCloudUpload} className="cloud-upload-form">
           <label className="upload-label">Choose video files</label>
           <input type="file" accept="video/*,.mkv,.avi,.mov,.mp4,.webm" multiple onChange={(e) => setUploadFiles(Array.from(e.target.files || []))} />
-          {uploadFiles.length > 0 && <p className="manager-hint">{uploadFiles.length} file(s) selected · {(uploadFiles.reduce((sum, file) => sum + file.size, 0) / (1024 ** 3)).toFixed(2)} GB total</p>}
+          {uploadFiles.length > 0 && <p className="manager-hint">{uploadFiles.length} file(s) selected Â· {(uploadFiles.reduce((sum, file) => sum + file.size, 0) / (1024 ** 3)).toFixed(2)} GB total</p>}
           <label className="upload-label" htmlFor="upload-category">Category</label>
           <select id="upload-category" value={uploadCategory} onChange={(e) => setUploadCategory(e.target.value)}>
             <option value="Movies">Movies</option>
@@ -368,7 +368,7 @@ function ManageLibrary({ onScanComplete }) {
           <div className="folder-list">
             {folders.map((folder) => (
               <div className="folder-item" key={folder.id}>
-                <div className="folder-icon">📁</div>
+                <div className="folder-icon">ðŸ“</div>
                 <div>
                   <h4>{folder.name}</h4>
                   <p>{folder.path}</p>
@@ -392,7 +392,7 @@ function App() {
   const [loadError, setLoadError] = useState("");
 
   const [adminKey, setAdminKey] = useState(
-    () => sessionStorage.getItem("mediavault_admin_key") || ""
+    () => localStorage.getItem("mediavault_admin_key") || ""
   );
 
   const refreshVideos = async () => {
@@ -405,12 +405,12 @@ function App() {
 
     if (!key) return;
 
-    sessionStorage.setItem("mediavault_admin_key", key);
+    localStorage.setItem("mediavault_admin_key", key);
     setAdminKey(key);
   };
 
   const lockOwner = () => {
-    sessionStorage.removeItem("mediavault_admin_key");
+    localStorage.removeItem("mediavault_admin_key");
     setAdminKey("");
   };
 
@@ -485,29 +485,29 @@ function App() {
 
         <nav>
           <NavLink to="/" end>
-            <span>⌂</span> Home
+            <span>âŒ‚</span> Home
           </NavLink>
 
           <NavLink to="/movies">
-            <span>▣</span> Movies
+            <span>â–£</span> Movies
           </NavLink>
 
           <NavLink to="/series">
-            <span>▤</span> Series
+            <span>â–¤</span> Series
           </NavLink>
 
           <NavLink to="/recently-added">
-            <span>◷</span> Recently Added
+            <span>â—·</span> Recently Added
           </NavLink>
 
           <NavLink to="/manage-library">
-            <span>📁</span> Manage Library
+            <span>ðŸ“</span> Manage Library
           </NavLink>
         </nav>
 
         <div className="sidebar-bottom">
           <div className="sidebar-note">
-            <span>✦</span>
+            <span>âœ¦</span>
             <p>Your media. Your space. Your rules.</p>
           </div>
 
@@ -518,7 +518,7 @@ function App() {
           )}
 
           <p className="sidebar-version">
-            MEDIAVAULT · PERSONAL EDITION
+            MEDIAVAULT Â· PERSONAL EDITION
           </p>
         </div>
       </aside>
@@ -532,7 +532,7 @@ function App() {
 
           <div className="topbar-right">
             <div className="search-box">
-              <span>⌕</span>
+              <span>âŒ•</span>
 
               <input
                 type="text"
@@ -542,7 +542,7 @@ function App() {
               />
 
               {searchQuery && (
-                <button onClick={() => setSearchQuery("")}>×</button>
+                <button onClick={() => setSearchQuery("")}>Ã—</button>
               )}
             </div>
 
@@ -552,12 +552,12 @@ function App() {
 
         {loading ? (
           <div className="empty-state">
-            <span>◌</span>
+            <span>â—Œ</span>
             <h3>Loading your library...</h3>
           </div>
         ) : loadError ? (
           <div className="empty-state error-state">
-            <span>⚠</span>
+            <span>âš </span>
             <h3>Connection problem</h3>
             <p>{loadError}</p>
 

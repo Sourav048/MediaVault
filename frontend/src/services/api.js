@@ -1,4 +1,4 @@
-import axios from "axios";
+﻿import axios from "axios";
 
 const api = axios.create({ baseURL: `${import.meta.env.VITE_API_URL}/api`, });
 const cloudApi = axios.create({ baseURL: import.meta.env.VITE_CLOUD_API_URL || "" });
@@ -6,7 +6,7 @@ const isCloudId = (id) => String(id).startsWith("cloud:");
 const rawId = (id) => isCloudId(id) ? String(id).slice(6) : id;
 
 const getAdminConfig = () => {
-  const key = sessionStorage.getItem("mediavault_admin_key");
+  const key = localStorage.getItem("mediavault_admin_key");
   if (!key) throw new Error("Owner access required.");
   return { headers: { "X-MediaVault-Admin-Key": key } };
 };
@@ -64,3 +64,4 @@ export const startHlsPlayback = async (id) => {
 };
 export const deleteHlsSession = async (sessionId) => { if (sessionId) await api.delete(`/hls/${sessionId}`); };
 export default api;
+
