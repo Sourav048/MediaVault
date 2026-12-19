@@ -37,7 +37,7 @@ function VideoCard({ video, index, onRemove, isOwner }) {
             }}
           />
 
-          <span className="play-icon">â–¶</span>
+          <span className="play-icon">▶</span>
 
           <span className="thumbnail-category">
             {video.category || "Video"}
@@ -75,7 +75,7 @@ function VideoLibrary({ videos, title, onRemove, isOwner }) {
 
       {videos.length === 0 ? (
         <div className="empty-state">
-          <span>ðŸŽ¬</span>
+          <span>🎬</span>
           <h3>No videos found</h3>
           <p>Your collection is waiting for something to play.</p>
         </div>
@@ -117,7 +117,7 @@ function Home({ videos, onRemove, isOwner }) {
 
           {featured && (
             <Link to={`/watch/${featured.id}`} className="primary-button">
-              â–¶ &nbsp; Start Watching
+              ▶ &nbsp; Start Watching
             </Link>
           )}
         </div>
@@ -125,13 +125,13 @@ function Home({ videos, onRemove, isOwner }) {
         <div className="hero-decoration">
           <div className="hero-orbit orbit-one" />
           <div className="hero-orbit orbit-two" />
-          <div className="hero-symbol">â–¶</div>
+          <div className="hero-symbol">▶</div>
         </div>
       </section>
 
       <div className="stats-grid">
         <div className="stat-card">
-          <span className="stat-icon">ðŸŽ¬</span>
+          <span className="stat-icon">🎬</span>
           <div>
             <h3>{videos.length}</h3>
             <p>Total Videos</p>
@@ -139,7 +139,7 @@ function Home({ videos, onRemove, isOwner }) {
         </div>
 
         <div className="stat-card">
-          <span className="stat-icon">ðŸŽžï¸</span>
+          <span className="stat-icon">🎞️</span>
           <div>
             <h3>{videos.filter(v => v.category === "Movies").length}</h3>
             <p>Movies</p>
@@ -147,7 +147,7 @@ function Home({ videos, onRemove, isOwner }) {
         </div>
 
         <div className="stat-card">
-          <span className="stat-icon">ðŸ“º</span>
+          <span className="stat-icon">📺</span>
           <div>
             <h3>{videos.filter(v => v.category === "Series").length}</h3>
             <p>Series</p>
@@ -334,7 +334,7 @@ function ManageLibrary({ onScanComplete }) {
         <form onSubmit={handleCloudUpload} className="cloud-upload-form">
           <label className="upload-label" htmlFor="cloud-video-files">Choose video files</label>
           <input ref={fileInput} id="cloud-video-files" type="file" disabled={busy} accept="video/*,.mkv,.avi,.mov,.mp4,.webm" multiple onChange={(e) => setUploadFiles(Array.from(e.target.files || []))} />
-          {uploadFiles.length > 0 && <p className="manager-hint">{uploadFiles.length} file(s) selected Â· {(uploadFiles.reduce((sum, file) => sum + file.size, 0) / (1024 ** 3)).toFixed(2)} GB total</p>}
+          {uploadFiles.length > 0 && <p className="manager-hint">{uploadFiles.length} file(s) selected · {(uploadFiles.reduce((sum, file) => sum + file.size, 0) / (1024 ** 3)).toFixed(2)} GB total</p>}
           {uploadFiles.length > 0 && (
             <ul className="manager-hint" aria-label="Files awaiting upload">
               {uploadFiles.map((file, index) => <li key={`${file.name}-${index}`}>{file.name}</li>)}
@@ -398,7 +398,7 @@ function ManageLibrary({ onScanComplete }) {
           <div className="folder-list">
             {folders.map((folder) => (
               <div className="folder-item" key={folder.id}>
-                <div className="folder-icon">ðŸ“</div>
+                <div className="folder-icon">📁</div>
                 <div>
                   <h4>{folder.name}</h4>
                   <p>{folder.path}</p>
@@ -516,29 +516,29 @@ function App() {
 
         <nav>
           <NavLink to="/" end>
-            <span>âŒ‚</span> Home
+            <span>⌂</span> Home
           </NavLink>
 
           <NavLink to="/movies">
-            <span>â–£</span> Movies
+            <span>▣</span> Movies
           </NavLink>
 
           <NavLink to="/series">
-            <span>â–¤</span> Series
+            <span>▤</span> Series
           </NavLink>
 
           <NavLink to="/recently-added">
-            <span>â—·</span> Recently Added
+            <span>◷</span> Recently Added
           </NavLink>
 
           <NavLink to="/manage-library">
-            <span>ðŸ“</span> Manage Library
+            <span>📁</span> Manage Library
           </NavLink>
         </nav>
 
         <div className="sidebar-bottom">
           <div className="sidebar-note">
-            <span>âœ¦</span>
+            <span>✦</span>
             <p>Your media. Your space. Your rules.</p>
           </div>
 
@@ -549,7 +549,7 @@ function App() {
           )}
 
           <p className="sidebar-version">
-            MEDIAVAULT Â· PERSONAL EDITION
+            MEDIAVAULT · PERSONAL EDITION
           </p>
         </div>
       </aside>
@@ -563,7 +563,7 @@ function App() {
 
           <div className="topbar-right">
             <div className="search-box">
-              <span>âŒ•</span>
+              <span>🔍</span>
 
               <input
                 type="text"
@@ -573,7 +573,7 @@ function App() {
               />
 
               {searchQuery && (
-                <button onClick={() => setSearchQuery("")}>Ã—</button>
+                <button onClick={() => setSearchQuery("")}>×</button>
               )}
             </div>
 
@@ -583,7 +583,7 @@ function App() {
 
         {loading ? (
           <div className="empty-state">
-            <span>â—Œ</span>
+            <span>◌</span>
             <h3>Loading your library...</h3>
           </div>
         ) : loadError ? (
