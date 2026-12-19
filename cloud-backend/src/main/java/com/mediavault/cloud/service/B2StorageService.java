@@ -4,6 +4,7 @@ import com.mediavault.cloud.config.StorageConfig.ResolvedStorage;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import org.springframework.stereotype.Service;
@@ -17,8 +18,12 @@ import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListMultipartUploadsRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListPartsRequest;
+import software.amazon.awssdk.services.s3.model.MultipartUpload;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.Part;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.model.UploadPartRequest;
@@ -87,6 +92,29 @@ public class B2StorageService {
                 }
             }
         }
+        try {
+            Instant staleCutoff = Instant.now().minus(Duration.ofHours(6));
+            for (var mpPage : s3.listMultipartUploadsPaginator(ListMultipartUploadsRequest.builder().bucket(bucket).build())) {
+                for (MultipartUpload upload : mpPage.uploads()) {
+                    if (upload.initiated() != null && upload.initiated().isBefore(staleCutoff)) {
+                        try {
+                            abortMultipartUpload(upload.key(), upload.uploadId());
+                        } catch (Exception ignored) {}
+                    } else {
+                        try {
+                            for (var partsPage : s3.listPartsPaginator(
+                                    ListPartsRequest.builder().bucket(bucket).key(upload.key()).uploadId(upload.uploadId()).build())) {
+                                for (Part part : partsPage.parts()) {
+                                    long pSize = part.size() == null ? 0L : part.size();
+                                    totalBytes += pSize;
+                                    assetBytes += pSize;
+                                }
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
         BucketStats fresh = new BucketStats(totalBytes, videoBytes, assetBytes, objectCount);
         this.cachedStats = fresh;
         this.cachedStatsAtMs = System.currentTimeMillis();
