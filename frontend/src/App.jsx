@@ -24,8 +24,8 @@ function formatCloudBytes(bytes) {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let scaled = value;
   let idx = 0;
-  while (scaled >= 1000 && idx < units.length - 1) {
-    scaled /= 1000;
+  while (scaled >= 1024 && idx < units.length - 1) {
+    scaled /= 1024;
     idx++;
   }
   const decimals = idx >= 3 ? 2 : idx >= 2 ? 1 : 0;
@@ -289,7 +289,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     try {
       const info = await getCloudStorageInfo();
       setStorageInfo(info);
-      setQuotaInputGb(String(Number((info.quotaBytes / 1_000_000_000).toFixed(2))));
+      setQuotaInputGb(String(Number((info.quotaBytes / 1_073_741_824).toFixed(2))));
     } catch (err) {
       if (err.response?.status === 401) {
         onAuthError("Invalid owner key. Please unlock management again.");
@@ -325,7 +325,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
         .then((info) => {
           if (!active) return;
           setStorageInfo(info);
-          setQuotaInputGb(String(Number((info.quotaBytes / 1_000_000_000).toFixed(2))));
+          setQuotaInputGb(String(Number((info.quotaBytes / 1_073_741_824).toFixed(2))));
           setStorageError("");
         })
         .catch((err) => {
@@ -365,7 +365,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     try {
       const updated = await updateCloudStorageQuota(parsed);
       setStorageInfo(updated);
-      setQuotaInputGb(String(Number((updated.quotaBytes / 1_000_000_000).toFixed(2))));
+      setQuotaInputGb(String(Number((updated.quotaBytes / 1_073_741_824).toFixed(2))));
       setEditingQuota(false);
     } catch (err) {
       if (err.response?.status === 401) {
@@ -619,7 +619,9 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
                 <div className="storage-stat-box">
                   <span className="storage-stat-label">Total Limit</span>
                   <strong className="storage-stat-value">{formatCloudBytes(storageInfo.quotaBytes)}</strong>
-                  <span className="storage-stat-sub">Configured B2 cap</span>
+                  <span className="storage-stat-sub">
+                    {storageInfo.quotaBytes === 10_000_000_000 ? "10 GB B2 free cap" : "Configured B2 cap"}
+                  </span>
                 </div>
 
                 <div className="storage-stat-box">

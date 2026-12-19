@@ -327,7 +327,7 @@ public class CloudVideoController {
         if (!Double.isFinite(quotaGb) || quotaGb <= 0 || quotaGb > 100000) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Storage limit must be between 0.1 and 100000 GB.");
         }
-        long quotaBytes = Math.max(1L, Math.round(quotaGb * 1_000_000_000.0));
+        long quotaBytes = Math.max(1L, Math.round(quotaGb * 1_073_741_824.0));
         settingsRepository.save(new CloudSettings(STORAGE_SETTINGS_ID, quotaBytes));
         return buildStorageSummary();
     }
