@@ -1,5 +1,6 @@
 ﻿import { useEffect, useMemo, useState } from "react";
 import { Routes, Route, NavLink, Link } from "react-router-dom";
+import { useRef } from "react";
 
 import {
   getAllVideos,
@@ -180,6 +181,8 @@ function OwnerAccess({ onUnlock }) {
 }
 
 function ManageLibrary({ onScanComplete }) {
+  const cloudMode = Boolean(import.meta.env.VITE_CLOUD_API_URL);
+  const fileInput = useRef(null);
   const [folders, setFolders] = useState([]);
   const [folderPath, setFolderPath] = useState("");
   const [loading, setLoading] = useState(true);
@@ -209,8 +212,18 @@ function ManageLibrary({ onScanComplete }) {
   };
 
   useEffect(() => {
-    loadFolders();
-  }, []);
+    if (cloudMode) return;
+    let active = true;
+    getAllFolders()
+      .then(data => { if (active) setFolders(data); })
+      .catch(err => {
+        if (active) setError(err.response?.status === 401
+          ? "Invalid owner key. Please unlock management again."
+          : "Unable to load registered folders.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [cloudMode]);
 
   const handleAddFolder = async (e) => {
     e.preventDefault();
@@ -250,6 +263,7 @@ function ManageLibrary({ onScanComplete }) {
     setMessage("Uploading videos to cloud storage...");
     setUploadProgress(0);
 
+    let completed = 0;
     try {
       for (let index = 0; index < uploadFiles.length; index++) {
         const file = uploadFiles[index];
@@ -259,16 +273,27 @@ function ManageLibrary({ onScanComplete }) {
           { title: file.name.replace(/\.[^.]+$/, ""), description: uploadDescription, category: uploadCategory },
           (percent) => setUploadProgress(Math.round(baseProgress + percent / uploadFiles.length))
         );
+        completed++;
       }
       setUploadFiles([]);
+      if (fileInput.current) fileInput.current.value = "";
       setUploadDescription("");
       setUploadProgress(100);
-      await onScanComplete();
       setMessage(`Successfully uploaded ${uploadFiles.length} video(s) to cloud storage.`);
     } catch (err) {
-      setError(err.response?.data?.message || err.response?.data?.detail || err.message || "Cloud upload failed.");
+      setUploadFiles(uploadFiles.slice(completed));
+      if (fileInput.current) fileInput.current.value = "";
+      const detail = err.response?.data?.message || err.response?.data?.detail || err.message || "Cloud upload failed.";
+      setError(`${completed} of ${uploadFiles.length} uploaded. ${detail} Remaining files can be retried.`);
       setMessage("");
     } finally {
+      if (completed > 0) {
+        try {
+          await onScanComplete();
+        } catch {
+          setError("Some videos uploaded, but the library could not refresh. Reload the page to see them.");
+        }
+      }
       setUploading(false);
       setBusy(false);
     }
@@ -299,7 +324,7 @@ function ManageLibrary({ onScanComplete }) {
       <div className="section-heading">
         <div>
           <h2>Manage Library</h2>
-          <p>Add folders and scan your media collection.</p>
+          <p>{cloudMode ? "Upload videos to your cloud collection." : "Add folders and scan your media collection."}</p>
         </div>
       </div>
 
@@ -307,9 +332,14 @@ function ManageLibrary({ onScanComplete }) {
         <h3>Upload videos to cloud</h3>
         <p className="manager-hint">Videos are stored privately in Backblaze B2 and their details are saved in your cloud library.</p>
         <form onSubmit={handleCloudUpload} className="cloud-upload-form">
-          <label className="upload-label">Choose video files</label>
-          <input type="file" accept="video/*,.mkv,.avi,.mov,.mp4,.webm" multiple onChange={(e) => setUploadFiles(Array.from(e.target.files || []))} />
+          <label className="upload-label" htmlFor="cloud-video-files">Choose video files</label>
+          <input ref={fileInput} id="cloud-video-files" type="file" disabled={busy} accept="video/*,.mkv,.avi,.mov,.mp4,.webm" multiple onChange={(e) => setUploadFiles(Array.from(e.target.files || []))} />
           {uploadFiles.length > 0 && <p className="manager-hint">{uploadFiles.length} file(s) selected Â· {(uploadFiles.reduce((sum, file) => sum + file.size, 0) / (1024 ** 3)).toFixed(2)} GB total</p>}
+          {uploadFiles.length > 0 && (
+            <ul className="manager-hint" aria-label="Files awaiting upload">
+              {uploadFiles.map((file, index) => <li key={`${file.name}-${index}`}>{file.name}</li>)}
+            </ul>
+          )}
           <label className="upload-label" htmlFor="upload-category">Category</label>
           <select id="upload-category" value={uploadCategory} onChange={(e) => setUploadCategory(e.target.value)}>
             <option value="Movies">Movies</option>
@@ -323,7 +353,7 @@ function ManageLibrary({ onScanComplete }) {
         </form>
       </div>
 
-      <div className="manager-panel">
+      {!cloudMode && <><div className="manager-panel">
         <h3>Register a media folder</h3>
 
         <form onSubmit={handleAddFolder} className="folder-form">
@@ -379,7 +409,8 @@ function ManageLibrary({ onScanComplete }) {
         )}
       </div>
 
-      {message && <div className="manager-message">{message}</div>}
+      </>}
+      {message && <div className="manager-message" role="status">{message}</div>}
       {error && <div className="manager-error">{error}</div>}
     </section>
   );
@@ -557,7 +588,7 @@ function App() {
           </div>
         ) : loadError ? (
           <div className="empty-state error-state">
-            <span>âš </span>
+            <span>⚠</span>
             <h3>Connection problem</h3>
             <p>{loadError}</p>
 
