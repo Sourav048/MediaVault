@@ -1496,64 +1496,96 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       clearTimeout(stallTimerRef.current);
     };
 
+    const diagnoseCloudStreamError = async (url) => {
+      if (!url) return "";
+      try {
+        const res = await fetch(url, {
+          headers: { Range: "bytes=0-1" },
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          if (/cap exceeded|bandwidth|class b/i.test(text)) {
+            return "Backblaze B2 daily free download limit (1 GB/day) reached. Playback will work again after B2's daily reset (00:00 UTC) or after raising Caps & Alerts in Backblaze.";
+          }
+        }
+      } catch {
+        // Ignore diagnostic fetch failure
+      }
+      return "";
+    };
+
     const onVideoError = () => {
       if (!video.getAttribute("src")) return;
+      const code = video.error?.code;
+      const resumePos = realCurrentTimeRef.current;
       const wasPlayingOrLoaded =
-        realCurrentTimeRef.current > 2 ||
+        resumePos > 2 ||
         video.videoWidth > 0 ||
         sourceSizeRef.current.width > 0;
+      const currentStreamUrl = playbackInfoRef.current?.streamUrl || video.currentSrc || video.src;
 
-      if (
-        isCloudId(id) &&
-        wasPlayingOrLoaded &&
-        !activeHlsSessionRef.current.id &&
-        !recoveringStreamRef.current &&
-        streamRecoveryAttemptsRef.current < 2 &&
-        switchStreamRef.current
-      ) {
-        recoveringStreamRef.current = true;
-        streamRecoveryAttemptsRef.current += 1;
-        const resumePos = realCurrentTimeRef.current;
-        setError("");
-        setBuffering(true);
-        setStatus("Refreshing stream link...");
-        showToast("Refreshing stream connection...");
-        getPlaybackInfo(id)
-          .then((fresh) => {
-            if (!fresh?.streamUrl) throw new Error("Empty stream URL");
-            if (playbackInfoRef.current) {
-              playbackInfoRef.current.streamUrl = fresh.streamUrl;
-            }
-            const targetTier =
-              activeTierHeightRef.current ||
-              playbackInfoRef.current?.sourceTierHeight ||
-              0;
-            return switchStreamRef.current({
-              targetTier,
-              startTime: resumePos,
-              autoPlay: true,
-            });
-          })
-          .catch(() => {
-            recoveringStreamRef.current = false;
-            setBuffering(false);
-            setError(
-              `Stream connection interrupted at ${formatTime(resumePos)}. Reload the page to resume.`
-            );
-            setStatus("Playback paused");
-          });
+      const showFallbackError = (customMsg = "") => {
+        recoveringStreamRef.current = false;
+        const msg = customMsg || (wasPlayingOrLoaded
+          ? `Stream connection interrupted at ${formatTime(resumePos)}. Reload the page to resume.`
+          : code === 4
+            ? "This video format or codec is not supported by your browser. Cloud playback requires browser-compatible formats such as MP4 (H.264/AAC) or WebM."
+            : "Unable to play this video stream. Try reloading the page.");
+        setError(msg);
+        setStatus(wasPlayingOrLoaded ? "Playback paused" : "Playback failed");
+        setBuffering(false);
+      };
+
+      if (!isCloudId(id)) {
+        showFallbackError();
         return;
       }
 
-      const code = video.error?.code;
-      const msg = wasPlayingOrLoaded
-        ? `Stream connection interrupted at ${formatTime(realCurrentTimeRef.current)}. Reload the page to resume.`
-        : code === 4
-          ? "This video format or codec is not supported by your browser. Cloud playback requires browser-compatible formats such as MP4 (H.264/AAC) or WebM."
-          : "Unable to play this video stream. Try reloading the page.";
-      setError(msg);
-      setStatus("Playback failed");
-      setBuffering(false);
+      if (recoveringStreamRef.current) return;
+      recoveringStreamRef.current = true;
+      setBuffering(true);
+
+      diagnoseCloudStreamError(currentStreamUrl).then((b2CapMsg) => {
+        if (b2CapMsg) {
+          showFallbackError(b2CapMsg);
+          return;
+        }
+
+        if (
+          wasPlayingOrLoaded &&
+          !activeHlsSessionRef.current.id &&
+          streamRecoveryAttemptsRef.current < 2 &&
+          switchStreamRef.current
+        ) {
+          streamRecoveryAttemptsRef.current += 1;
+          setError("");
+          setStatus("Refreshing stream link...");
+          showToast("Refreshing stream connection...");
+          getPlaybackInfo(id)
+            .then((fresh) => {
+              if (!fresh?.streamUrl) throw new Error("Empty stream URL");
+              if (playbackInfoRef.current) {
+                playbackInfoRef.current.streamUrl = fresh.streamUrl;
+              }
+              const targetTier =
+                activeTierHeightRef.current ||
+                playbackInfoRef.current?.sourceTierHeight ||
+                0;
+              return switchStreamRef.current({
+                targetTier,
+                startTime: resumePos,
+                autoPlay: true,
+              });
+            })
+            .catch(() => {
+              showFallbackError();
+            });
+          return;
+        }
+
+        showFallbackError();
+      });
     };
 
     const onWebkitBeginFs = () => setFullscreen(true);
