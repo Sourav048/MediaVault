@@ -72,12 +72,130 @@ export const getThumbnailUrl = (video) => {
   return `/api/videos/${video.id}/thumbnail`;
 };
 
+const putChunkToPresignedUrl = (url, blob, contentType, onChunkProgress) =>
+  new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    if (contentType) {
+      xhr.setRequestHeader("Content-Type", contentType);
+    }
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onChunkProgress) {
+        onChunkProgress(event.loaded);
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const eTag = xhr.getResponseHeader("ETag") || xhr.getResponseHeader("etag") || "";
+        resolve(eTag);
+      } else {
+        reject(new Error(`Storage upload failed with HTTP ${xhr.status}`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Direct upload to Backblaze B2 failed (network or CORS error)."));
+    xhr.ontimeout = () => reject(new Error("Upload chunk timed out. Please retry."));
+    xhr.onabort = () => reject(new Error("Upload cancelled."));
+    xhr.send(blob);
+  });
+
+const putChunkWithRetry = async (url, blob, contentType, onChunkProgress, maxAttempts = 3) => {
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await putChunkToPresignedUrl(url, blob, contentType, onChunkProgress);
+    } catch (err) {
+      lastError = err;
+      if (onChunkProgress) onChunkProgress(0);
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+      }
+    }
+  }
+  throw lastError;
+};
+
 export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnailBlob = null, subtitleFiles = []) => {
   if (!import.meta.env.VITE_CLOUD_API_URL) {
     throw new Error("Cloud API is not configured. Set VITE_CLOUD_API_URL in the frontend deployment.");
   }
+
+  const adminConfig = getAdminConfig();
+  const init = (await cloudApi.post(
+    "/api/videos/direct-upload/init",
+    {
+      filename: file.name,
+      contentType: file.type || "",
+      size: file.size,
+    },
+    adminConfig
+  )).data;
+
+  let completedParts = null;
+  try {
+    if (init.mode === "single") {
+      await putChunkWithRetry(init.uploadUrl, file, init.contentType, (loaded) => {
+        if (onProgress && file.size > 0) {
+          onProgress(Math.min(99, Math.round((loaded * 100) / file.size)));
+        }
+      });
+    } else {
+      const parts = Array.isArray(init.parts) ? init.parts : [];
+      const loadedByPart = new Array(parts.length).fill(0);
+      completedParts = [];
+      let nextIndex = 0;
+
+      const reportProgress = () => {
+        if (!onProgress || file.size <= 0) return;
+        const totalLoaded = loadedByPart.reduce((sum, val) => sum + val, 0);
+        onProgress(Math.min(99, Math.round((totalLoaded * 100) / file.size)));
+      };
+
+      const runWorker = async () => {
+        while (nextIndex < parts.length) {
+          const idx = nextIndex++;
+          const part = parts[idx];
+          const start = (part.partNumber - 1) * init.partSize;
+          const end = Math.min(file.size, start + init.partSize);
+          const chunk = file.slice(start, end);
+          const eTag = await putChunkWithRetry(part.url, chunk, null, (loaded) => {
+            loadedByPart[idx] = Math.min(end - start, loaded);
+            reportProgress();
+          });
+          loadedByPart[idx] = end - start;
+          reportProgress();
+          if (!eTag) {
+            throw new Error("Backblaze B2 did not expose ETag header for uploaded part.");
+          }
+          completedParts.push({ partNumber: part.partNumber, eTag });
+        }
+      };
+
+      const workerCount = Math.min(2, Math.max(1, parts.length));
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    }
+  } catch (err) {
+    if (init.mode === "multipart" && init.uploadId) {
+      cloudApi.post(
+        "/api/videos/direct-upload/abort",
+        { objectKey: init.objectKey, uploadId: init.uploadId },
+        adminConfig
+      ).catch(() => {});
+    }
+    throw err;
+  }
+
   const form = new FormData();
-  form.append("file", file);
+  form.append("objectKey", init.objectKey);
+  form.append("mode", init.mode);
+  if (init.uploadId) {
+    form.append("uploadId", init.uploadId);
+  }
+  if (completedParts) {
+    form.append("partsJson", JSON.stringify(completedParts));
+  }
+  form.append("originalFilename", file.name);
+  form.append("contentType", init.contentType || file.type || "application/octet-stream");
+  form.append("size", String(file.size));
   if (thumbnailBlob) {
     form.append("thumbnail", thumbnailBlob, "thumbnail.jpg");
   }
@@ -89,12 +207,13 @@ export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnai
   form.append("title", metadata.title || file.name);
   form.append("description", metadata.description || "");
   form.append("category", metadata.category || "Uncategorized");
-  return (await cloudApi.post("/api/videos", form, {
-    ...getAdminConfig(),
-    onUploadProgress: (event) => {
-      if (onProgress && event.total) onProgress(Math.round((event.loaded * 100) / event.total));
-    },
+
+  const completed = (await cloudApi.post("/api/videos/direct-upload/complete", form, {
+    ...adminConfig,
+    timeout: 120000,
   })).data;
+  if (onProgress) onProgress(100);
+  return completed;
 };
 
 export const uploadVideoSubtitle = async (id, file, label = "", language = "und") => {

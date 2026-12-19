@@ -1,5 +1,6 @@
 package com.mediavault.cloud.controller;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mediavault.cloud.model.CloudSettings;
@@ -12,8 +13,10 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -98,15 +101,157 @@ public class CloudVideoController {
         String uuid = UUID.randomUUID().toString();
         String key = "videos/" + uuid + "/" + safe;
         String type = resolveContentType(file.getContentType(), original);
-        try (var input = file.getInputStream()) {
-            storage.upload(key, input, file.getSize(), type);
+        Path tempUpload = Files.createTempFile("mv-upload-", "-" + safe);
+        try {
+            file.transferTo(tempUpload);
+            storage.uploadFile(key, tempUpload, type);
+        } finally {
+            Files.deleteIfExists(tempUpload);
         }
 
+        return saveVideoRecord(uuid, key, original, type, file.getSize(), title, description, category, thumbnail, subtitleFiles);
+    }
+
+    @PostMapping("/direct-upload/init")
+    public Map<String, Object> initDirectUpload(
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestBody Map<String, Object> body) {
+        requireOwner(supplied);
+        String original = body == null || body.get("filename") == null ? "video" : String.valueOf(body.get("filename")).trim();
+        if (original.isEmpty()) original = "video";
+        String suppliedType = body == null || body.get("contentType") == null ? "" : String.valueOf(body.get("contentType"));
+        long size;
+        try {
+            Object rawSize = body == null ? null : body.get("size");
+            size = rawSize instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(rawSize));
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid file size.");
+        }
+        if (size <= 0 || size > 100L * 1024 * 1024 * 1024) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File size must be between 1 byte and 100 GB.");
+        }
+
+        String safe = original.replaceAll("[^A-Za-z0-9._-]", "_");
+        String uuid = UUID.randomUUID().toString();
+        String key = "videos/" + uuid + "/" + safe;
+        String type = resolveContentType(suppliedType, original);
+
+        long singleThreshold = 50L * 1024 * 1024;
+        if (size <= singleThreshold) {
+            String uploadUrl = storage.signedPutUrl(key, type, Duration.ofHours(6));
+            Map<String, Object> res = new LinkedHashMap<>();
+            res.put("mode", "single");
+            res.put("uuid", uuid);
+            res.put("objectKey", key);
+            res.put("contentType", type);
+            res.put("partSize", size);
+            res.put("uploadUrl", uploadUrl);
+            return res;
+        }
+
+        long partSize = 32L * 1024 * 1024;
+        while ((size + partSize - 1) / partSize > 500) {
+            partSize *= 2;
+        }
+        int partCount = (int) ((size + partSize - 1) / partSize);
+        String uploadId = storage.createMultipartUpload(key, type);
+        List<Map<String, Object>> parts = new ArrayList<>(partCount);
+        Duration ttl = Duration.ofHours(12);
+        for (int partNumber = 1; partNumber <= partCount; partNumber++) {
+            parts.add(Map.of(
+                    "partNumber", partNumber,
+                    "url", storage.signedUploadPartUrl(key, uploadId, partNumber, ttl)
+            ));
+        }
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("mode", "multipart");
+        res.put("uuid", uuid);
+        res.put("objectKey", key);
+        res.put("contentType", type);
+        res.put("uploadId", uploadId);
+        res.put("partSize", partSize);
+        res.put("partCount", partCount);
+        res.put("parts", parts);
+        return res;
+    }
+
+    @PostMapping(value = "/direct-upload/complete", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> completeDirectUpload(
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestParam("objectKey") String objectKey,
+            @RequestParam(defaultValue = "single") String mode,
+            @RequestParam(value = "uploadId", required = false) String uploadId,
+            @RequestParam(value = "partsJson", required = false) String partsJson,
+            @RequestParam("originalFilename") String originalFilename,
+            @RequestParam(defaultValue = "application/octet-stream") String contentType,
+            @RequestParam("size") long size,
+            @RequestParam(value = "thumbnail", required = false) MultipartFile thumbnail,
+            @RequestParam(value = "subtitles", required = false) List<MultipartFile> subtitleFiles,
+            @RequestParam(defaultValue = "") String title,
+            @RequestParam(defaultValue = "") String description,
+            @RequestParam(defaultValue = "Uncategorized") String category) throws Exception {
+        requireOwner(supplied);
+        if (objectKey == null || !objectKey.startsWith("videos/") || objectKey.contains("..")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid cloud object key.");
+        }
+        String[] segments = objectKey.split("/");
+        String uuid = segments.length >= 2 && !segments[1].isBlank() ? segments[1] : UUID.randomUUID().toString();
+        String original = (originalFilename == null || originalFilename.isBlank()) ? "video" : originalFilename;
+        String type = resolveContentType(contentType, original);
+
+        if ("multipart".equalsIgnoreCase(mode)) {
+            if (uploadId == null || uploadId.isBlank() || partsJson == null || partsJson.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing multipart upload details.");
+            }
+            List<B2StorageService.UploadedPart> parts = objectMapper.readValue(
+                    partsJson, new TypeReference<List<B2StorageService.UploadedPart>>() {}
+            );
+            if (parts.isEmpty() || parts.stream().anyMatch(p -> p.eTag() == null || p.eTag().isBlank())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing part ETag from Backblaze B2 upload.");
+            }
+            storage.completeMultipartUpload(objectKey, uploadId, parts);
+        } else if (!storage.objectExists(objectKey)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Uploaded video object was not found in storage.");
+        }
+
+        return saveVideoRecord(uuid, objectKey, original, type, size, title, description, category, thumbnail, subtitleFiles);
+    }
+
+    @PostMapping("/direct-upload/abort")
+    public Map<String, Boolean> abortDirectUpload(
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestBody Map<String, String> body) {
+        requireOwner(supplied);
+        String objectKey = body == null ? null : body.get("objectKey");
+        String uploadId = body == null ? null : body.get("uploadId");
+        if (objectKey != null && objectKey.startsWith("videos/") && !objectKey.contains("..")
+                && uploadId != null && !uploadId.isBlank()) {
+            try {
+                storage.abortMultipartUpload(objectKey, uploadId);
+            } catch (Exception ignored) {
+                // Best-effort cleanup
+            }
+        }
+        return Map.of("aborted", true);
+    }
+
+    private ResponseEntity<?> saveVideoRecord(
+            String uuid,
+            String key,
+            String original,
+            String type,
+            long size,
+            String title,
+            String description,
+            String category,
+            MultipartFile thumbnail,
+            List<MultipartFile> subtitleFiles) throws Exception {
         String thumbKey = null;
         if (thumbnail != null && !thumbnail.isEmpty() && thumbnail.getSize() <= 5L * 1024 * 1024) {
             thumbKey = "thumbnails/" + uuid + ".jpg";
-            try (var thumbIn = thumbnail.getInputStream()) {
-                storage.upload(thumbKey, thumbIn, thumbnail.getSize(), "image/jpeg");
+            try {
+                storage.uploadBytes(thumbKey, thumbnail.getBytes(), "image/jpeg");
             } catch (Exception ignored) {
                 thumbKey = null;
             }
@@ -139,7 +284,7 @@ public class CloudVideoController {
         v.setObjectKey(key);
         v.setThumbnailKey(thumbKey);
         v.setContentType(type);
-        v.setSize(file.getSize());
+        v.setSize(size);
         v.setCategory(category);
         v.setAddedAt(Instant.now());
         v.setSubtitles(uploadedSubs);
