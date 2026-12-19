@@ -1324,8 +1324,7 @@
   cursor: pointer;
 }
 
-.seek-feedback,
-.player-buffering {
+.seek-feedback {
   position: absolute;
   z-index: 4;
   top: 16%;
@@ -1340,6 +1339,32 @@
   font-size: 12px;
   font-weight: 700;
   pointer-events: none;
+}
+
+.player-buffering-center {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: rgba(12, 11, 20, 0.62);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.player-buffering-spinner {
+  width: 36px;
+  height: 36px;
+  border: 3.5px solid rgba(196, 181, 253, 0.24);
+  border-top-color: #a855f7;
+  border-right-color: #e9d5ff;
+  border-radius: 50%;
+  animation: mvSpin 0.78s linear infinite;
 }
 
 .resume-pill,

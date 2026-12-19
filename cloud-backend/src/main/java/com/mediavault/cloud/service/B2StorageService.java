@@ -37,6 +37,17 @@ public class B2StorageService {
         GetObjectRequest get=GetObjectRequest.builder().bucket(bucket).key(key).responseContentType(contentType).build();
         return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofMinutes(30)).getObjectRequest(get).build()).url().toString();
     }
+    public String signedDownloadUrl(String key, String contentType, String filename) {
+        String safeName = (filename == null || filename.isBlank() ? "video" : filename)
+                .replaceAll("[^A-Za-z0-9._ -]", "_");
+        GetObjectRequest get = GetObjectRequest.builder()
+                .bucket(bucket)
+                .key(key)
+                .responseContentType(contentType)
+                .responseContentDisposition("attachment; filename=\"" + safeName + "\"")
+                .build();
+        return presigner.presignGetObject(GetObjectPresignRequest.builder().signatureDuration(Duration.ofMinutes(30)).getObjectRequest(get).build()).url().toString();
+    }
     public void delete(String key) {
         if (key != null && !key.isBlank()) {
             s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());

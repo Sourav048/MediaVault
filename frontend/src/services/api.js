@@ -124,6 +124,11 @@ export const getPlaybackInfo = async (id) => {
   if (isCloudId(id)) return (await cloudApi.get(`/api/videos/${rawId(id)}/playback`)).data;
   return (await api.get(`/videos/${id}/playback`)).data;
 };
+export const getDownloadUrl = (id) => {
+  if (isCloudId(id)) return resolveCloudUrl(`/api/videos/${rawId(id)}/download`);
+  const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+  return `${apiBase}/api/videos/${id}/stream`;
+};
 export const startHlsPlayback = async (id) => {
   if (isCloudId(id)) throw new Error("Cloud HLS transcoding is not enabled yet. This cloud file must use a browser-compatible video codec.");
   return (await api.post(`/videos/${id}/hls`)).data;

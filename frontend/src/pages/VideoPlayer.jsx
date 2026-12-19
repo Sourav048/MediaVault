@@ -4,6 +4,7 @@ import Hls from "hls.js";
 
 import {
   getPlaybackInfo,
+  getDownloadUrl,
   startHlsPlayback,
   deleteHlsSession,
   isCloudId,
@@ -190,6 +191,12 @@ function Icon({ name }) {
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" strokeWidth="2" />
           <path d="M10.5 10.2a2.2 2.2 0 1 0 0 3.6M16.5 10.2a2.2 2.2 0 1 0 0 3.6" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      );
+    case "download":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     default:
@@ -472,6 +479,20 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     }
     resetHideTimer();
   }, [resetHideTimer, showToast, videoMeta]);
+
+  const handleDownload = useCallback(() => {
+    const url = getDownloadUrl(id);
+    if (!url) return;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = videoMeta?.originalFilename || `${videoMeta?.title || "video"}.mp4`;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    showToast("Starting download...");
+    resetHideTimer();
+  }, [id, resetHideTimer, showToast, videoMeta]);
 
   const toggleFullscreen = useCallback(async () => {
     const container = containerRef.current;
@@ -1559,8 +1580,8 @@ function VideoPlayer({ videos = [], isOwner = false }) {
         )}
 
         {(audioLoading || (buffering && playing)) && (
-          <div className="player-buffering" aria-label="Buffering">
-            {audioLoading ? "Loading audio track..." : "Buffering..."}
+          <div className="player-buffering-center" role="status" aria-label="Buffering">
+            <div className="player-buffering-spinner" />
           </div>
         )}
 
@@ -1604,7 +1625,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
           </div>
         )}
 
-        {!controlsLocked && (
+        {!controlsLocked && !(audioLoading || (buffering && playing)) && (
           <div className={`center-controls ${!playing || showControls ? "visible" : ""}`}>
             <button
               type="button"
@@ -1646,6 +1667,15 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                 {nativeSize.height > 0 && (
                   <span className="top-chip">{resolutionLabel}</span>
                 )}
+                <button
+                  type="button"
+                  className="top-icon-btn"
+                  onClick={handleDownload}
+                  title="Download video"
+                  aria-label="Download video"
+                >
+                  <Icon name="download" />
+                </button>
                 <button
                   type="button"
                   className="top-icon-btn"
@@ -1923,6 +1953,20 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                             >
                               <span>Stream Stats</span>
                               <span className="settings-val">{showStats ? "On" : "Off"}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              className="settings-row"
+                              onClick={() => {
+                                handleDownload();
+                                setSettingsOpen(false);
+                              }}
+                            >
+                              <span>Download Video</span>
+                              <span className="settings-val">
+                                {videoMeta?.size > 0 ? formatBytes(videoMeta.size) : "Save"} ↓
+                              </span>
                             </button>
                           </>
                         )}

@@ -196,9 +196,20 @@ public class CloudVideoController {
         return Map.of(
                 "action", "PLAY_ORIGINAL",
                 "streamUrl", storage.signedPlaybackUrl(v.getObjectKey(), v.getContentType()),
+                "downloadUrl", "/api/videos/" + videoId + "/download",
                 "subtitles", subtitlePayload,
                 "audioTracks", audioPayload
         );
+    }
+
+    @GetMapping("/{id}/download")
+    public ResponseEntity<Void> download(@PathVariable String id) {
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        String url = storage.signedDownloadUrl(v.getObjectKey(), v.getContentType(), v.getOriginalFilename());
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create(url))
+                .cacheControl(CacheControl.noStore())
+                .build();
     }
 
     @PostMapping(value = "/{id}/subtitles", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
