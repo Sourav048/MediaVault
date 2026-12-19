@@ -45,13 +45,18 @@ public class CloudVideoController {
         String original=file.getOriginalFilename()==null?"video":file.getOriginalFilename();
         String safe=original.replaceAll("[^A-Za-z0-9._-]","_");
         String key="videos/"+UUID.randomUUID()+"/"+safe;
-        String type=file.getContentType()==null?"application/octet-stream":file.getContentType();
+        String type=resolveContentType(file.getContentType(), original);
         try (var input=file.getInputStream()) { storage.upload(key,input,file.getSize(),type); }
         CloudVideo v=new CloudVideo(); v.setTitle(title.isBlank()?original:title.trim()); v.setDescription(description);
         v.setOriginalFilename(original); v.setObjectKey(key); v.setContentType(type); v.setSize(file.getSize());
         v.setCategory(category); v.setAddedAt(Instant.now());
         try { return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id",repository.save(v).getId(),"message","Uploaded")); }
         catch(Exception e) { storage.delete(key); throw e; }
+    }
+    @GetMapping("/auth/verify")
+    public Map<String,Boolean> verifyOwner(@RequestHeader(value="X-MediaVault-Admin-Key",required=false) String supplied) {
+        requireOwner(supplied);
+        return Map.of("authenticated",true);
     }
     @GetMapping("/{id}/playback")
     public Map<String,String> playback(@PathVariable String id) {
@@ -62,6 +67,19 @@ public class CloudVideoController {
     public ResponseEntity<Void> delete(@PathVariable String id,@RequestHeader(value="X-MediaVault-Admin-Key",required=false) String supplied) {
         requireOwner(supplied); CloudVideo v=repository.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         storage.delete(v.getObjectKey()); repository.delete(v); return ResponseEntity.noContent().build();
+    }
+    private String resolveContentType(String suppliedType, String filename) {
+        if (suppliedType != null && !suppliedType.isBlank() && !"application/octet-stream".equalsIgnoreCase(suppliedType)) {
+            return suppliedType;
+        }
+        String lower = filename == null ? "" : filename.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".m4v")) return "video/x-m4v";
+        if (lower.endsWith(".mkv")) return "video/x-matroska";
+        if (lower.endsWith(".avi")) return "video/x-msvideo";
+        return "application/octet-stream";
     }
     private void requireOwner(String supplied) {
     String configuredKey = adminKey == null ? "" : adminKey.trim();

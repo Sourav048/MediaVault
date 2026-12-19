@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import Hls from "hls.js";
 
-import api, {
+import {
   getPlaybackInfo,
   startHlsPlayback,
   deleteHlsSession,
@@ -149,11 +149,23 @@ function VideoPlayer() {
       setShowControls(true);
     };
 
+    const onVideoError = () => {
+      if (!video.getAttribute("src")) return;
+      const code = video.error?.code;
+      const msg =
+        code === 4
+          ? "This video format or codec is not supported by your browser. Cloud playback requires browser-compatible formats such as MP4 (H.264/AAC) or WebM."
+          : "Unable to play this video stream. Try reloading the page.";
+      setError(msg);
+      setStatus("Playback failed");
+    };
+
     video.addEventListener("timeupdate", updateTime);
     video.addEventListener("durationchange", updateDuration);
     video.addEventListener("loadedmetadata", updateDuration);
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
+    video.addEventListener("error", onVideoError);
 
     const onFullscreenChange = () => {
       setFullscreen(Boolean(document.fullscreenElement));
@@ -167,6 +179,7 @@ function VideoPlayer() {
       video.removeEventListener("loadedmetadata", updateDuration);
       video.removeEventListener("play", onPlay);
       video.removeEventListener("pause", onPause);
+      video.removeEventListener("error", onVideoError);
 
       document.removeEventListener(
         "fullscreenchange",

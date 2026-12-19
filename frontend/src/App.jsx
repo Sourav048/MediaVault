@@ -9,6 +9,7 @@ import {
   scanVideos,
   deleteVideo,
   uploadCloudVideo,
+  verifyOwnerKey,
 } from "./services/api";
 
 import VideoPlayer from "./pages/VideoPlayer";
@@ -27,15 +28,17 @@ function VideoCard({ video, index, onRemove, isOwner }) {
     <div className="video-card">
       <Link to={`/watch/${video.id}`} className="video-card-link">
         <div className={`video-thumbnail ${gradients[index % gradients.length]}`}>
-          <img
-            src={`/api/videos/${video.id}/thumbnail`}
-            alt={video.title}
-            className="video-thumbnail-image"
-            loading="lazy"
-            onError={(e) => {
-              e.currentTarget.style.display = "none";
-            }}
-          />
+          {video.storageType !== "CLOUD" && (
+            <img
+              src={`/api/videos/${video.id}/thumbnail`}
+              alt={video.title}
+              className="video-thumbnail-image"
+              loading="lazy"
+              onError={(e) => {
+                e.currentTarget.style.display = "none";
+              }}
+            />
+          )}
 
           <span className="play-icon">▶</span>
 
@@ -165,22 +168,79 @@ function Home({ videos, onRemove, isOwner }) {
   );
 }
 
-function OwnerAccess({ onUnlock }) {
+function OwnerAccess({ onUnlock, authError }) {
+  const [keyInput, setKeyInput] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const trimmed = keyInput.trim();
+    if (!trimmed) {
+      setError("Enter your MediaVault owner key.");
+      return;
+    }
+
+    setChecking(true);
+    setError("");
+    try {
+      await verifyOwnerKey(trimmed);
+      onUnlock(trimmed);
+    } catch (err) {
+      if (err.response?.status === 401) {
+        setError("Invalid owner key. Check MEDIAVAULT_ADMIN_KEY on your backend and try again.");
+      } else {
+        setError(err.response?.data?.message || err.message || "Could not verify owner key. Try again.");
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const displayError = error || authError;
+
   return (
     <section className="library-manager">
       <div className="manager-panel">
         <h2>Owner access required</h2>
-        <p>Library management is restricted to the owner.</p>
+        <p className="manager-hint">Library management is restricted to the owner. Visitors can browse and watch videos without unlocking.</p>
 
-        <button className="primary-button" onClick={onUnlock}>
-          Unlock Management
-        </button>
+        <form onSubmit={handleSubmit} className="owner-form">
+          <label className="upload-label" htmlFor="owner-key-input">Owner Key</label>
+          <div className="owner-input-row">
+            <input
+              id="owner-key-input"
+              type={showKey ? "text" : "password"}
+              value={keyInput}
+              onChange={(e) => setKeyInput(e.target.value)}
+              placeholder="Paste your MediaVault owner key"
+              autoComplete="current-password"
+              disabled={checking}
+            />
+            <button
+              type="button"
+              className="owner-toggle-button"
+              onClick={() => setShowKey((prev) => !prev)}
+              disabled={checking}
+            >
+              {showKey ? "Hide" : "Show"}
+            </button>
+          </div>
+          <div>
+            <button className="primary-button" type="submit" disabled={checking || !keyInput.trim()}>
+              {checking ? "Verifying..." : "Unlock Management"}
+            </button>
+          </div>
+        </form>
+
+        {displayError && <div className="manager-error" role="alert">{displayError}</div>}
       </div>
     </section>
   );
 }
 
-function ManageLibrary({ onScanComplete }) {
+function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   const cloudMode = Boolean(import.meta.env.VITE_CLOUD_API_URL);
   const fileInput = useRef(null);
   const [folders, setFolders] = useState([]);
@@ -281,6 +341,10 @@ function ManageLibrary({ onScanComplete }) {
       setUploadProgress(100);
       setMessage(`Successfully uploaded ${uploadFiles.length} video(s) to cloud storage.`);
     } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Owner key was rejected (401). Please enter your current owner key.");
+        return;
+      }
       setUploadFiles(uploadFiles.slice(completed));
       if (fileInput.current) fileInput.current.value = "";
       const detail = err.response?.data?.message || err.response?.data?.detail || err.message || "Cloud upload failed.";
@@ -325,6 +389,11 @@ function ManageLibrary({ onScanComplete }) {
         <div>
           <h2>Manage Library</h2>
           <p>{cloudMode ? "Upload videos to your cloud collection." : "Add folders and scan your media collection."}</p>
+        </div>
+        <div className="section-actions">
+          <button type="button" className="remove-video-button" onClick={onLockOwner}>
+            Lock Owner Access
+          </button>
         </div>
       </div>
 
@@ -423,26 +492,41 @@ function App() {
   const [loadError, setLoadError] = useState("");
 
   const [adminKey, setAdminKey] = useState(
-    () => localStorage.getItem("mediavault_admin_key") || ""
+    () => (localStorage.getItem("mediavault_admin_key") || "").trim()
   );
+  const [authError, setAuthError] = useState("");
 
   const refreshVideos = async () => {
     const data = await getAllVideos();
     setVideos(data);
   };
 
-  const unlockOwner = () => {
-    const key = window.prompt("Enter your MediaVault owner key:");
-
-    if (!key) return;
-
-    localStorage.setItem("mediavault_admin_key", key);
-    setAdminKey(key);
+  const saveOwnerKey = (key) => {
+    const trimmed = (key || "").trim();
+    if (!trimmed) return;
+    localStorage.setItem("mediavault_admin_key", trimmed);
+    setAdminKey(trimmed);
+    setAuthError("");
   };
 
-  const lockOwner = () => {
+  const unlockOwner = async () => {
+    const key = window.prompt("Enter your MediaVault owner key:");
+    const trimmed = (key || "").trim();
+    if (!trimmed) return;
+    try {
+      await verifyOwnerKey(trimmed);
+      saveOwnerKey(trimmed);
+    } catch (err) {
+      alert(err.response?.status === 401
+        ? "Invalid owner key. Please try again."
+        : "Could not verify owner key. Please try again.");
+    }
+  };
+
+  const lockOwner = (reason = "") => {
     localStorage.removeItem("mediavault_admin_key");
     setAdminKey("");
+    setAuthError(typeof reason === "string" ? reason : "");
   };
 
   const handleRemoveVideo = async (video) => {
@@ -605,9 +689,13 @@ function App() {
               path="/manage-library"
               element={
                 adminKey ? (
-                  <ManageLibrary onScanComplete={refreshVideos} />
+                  <ManageLibrary
+                    onScanComplete={refreshVideos}
+                    onAuthError={lockOwner}
+                    onLockOwner={() => lockOwner("")}
+                  />
                 ) : (
-                  <OwnerAccess onUnlock={unlockOwner} />
+                  <OwnerAccess onUnlock={saveOwnerKey} authError={authError} />
                 )
               }
             />

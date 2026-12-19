@@ -6,9 +6,20 @@ const isCloudId = (id) => String(id).startsWith("cloud:");
 const rawId = (id) => isCloudId(id) ? String(id).slice(6) : id;
 
 const getAdminConfig = () => {
-  const key = localStorage.getItem("mediavault_admin_key");
+  const key = (localStorage.getItem("mediavault_admin_key") || "").trim();
   if (!key) throw new Error("Owner access required.");
   return { headers: { "X-MediaVault-Admin-Key": key } };
+};
+
+export const verifyOwnerKey = async (key) => {
+  const trimmed = (key || "").trim();
+  if (!trimmed) throw new Error("Enter your MediaVault owner key.");
+  const config = { headers: { "X-MediaVault-Admin-Key": trimmed } };
+  if (import.meta.env.VITE_CLOUD_API_URL) {
+    return (await cloudApi.get("/api/videos/auth/verify", config)).data;
+  }
+  await api.get("/folders", config);
+  return { authenticated: true };
 };
 
 export const getAllVideos = async () => {
