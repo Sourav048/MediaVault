@@ -38,13 +38,14 @@ function formatBytes(bytes) {
 
 function getResolutionLabel(width, height) {
   if (!width || !height) return "Auto";
+  const longSide = Math.max(width, height);
   const shortSide = Math.min(width, height);
-  if (shortSide >= 2160) return "4K";
-  if (shortSide >= 1440) return "1440p";
-  if (shortSide >= 1080) return "1080p";
-  if (shortSide >= 720) return "720p";
-  if (shortSide >= 480) return "480p";
-  if (shortSide >= 360) return "360p";
+  if (longSide >= 3800 || shortSide >= 2160) return "4K";
+  if (longSide >= 2500 || shortSide >= 1440) return "1440p";
+  if (longSide >= 1900 || shortSide >= 1080) return "1080p";
+  if (longSide >= 1260 || shortSide >= 720) return "720p";
+  if (longSide >= 840 || shortSide >= 480) return "480p";
+  if (longSide >= 620 || shortSide >= 360) return "360p";
   return `${shortSide}p`;
 }
 
