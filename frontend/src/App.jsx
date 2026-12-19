@@ -7,6 +7,7 @@ import {
   registerFolder,
   scanVideos,
   deleteVideo,
+  uploadCloudVideo,
 } from "./services/api";
 
 import VideoPlayer from "./pages/VideoPlayer";
@@ -185,6 +186,11 @@ function ManageLibrary({ onScanComplete }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [uploadFiles, setUploadFiles] = useState([]);
+  const [uploadCategory, setUploadCategory] = useState("Movies");
+  const [uploadDescription, setUploadDescription] = useState("");
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploading, setUploading] = useState(false);
 
   const loadFolders = async () => {
     try {
@@ -231,6 +237,43 @@ function ManageLibrary({ onScanComplete }) {
     }
   };
 
+  const handleCloudUpload = async (e) => {
+    e.preventDefault();
+    if (!uploadFiles.length) {
+      setError("Choose at least one video file to upload.");
+      return;
+    }
+
+    setUploading(true);
+    setBusy(true);
+    setError("");
+    setMessage("Uploading videos to cloud storage...");
+    setUploadProgress(0);
+
+    try {
+      for (let index = 0; index < uploadFiles.length; index++) {
+        const file = uploadFiles[index];
+        const baseProgress = (index / uploadFiles.length) * 100;
+        await uploadCloudVideo(
+          file,
+          { title: file.name.replace(/\.[^.]+$/, ""), description: uploadDescription, category: uploadCategory },
+          (percent) => setUploadProgress(Math.round(baseProgress + percent / uploadFiles.length))
+        );
+      }
+      setUploadFiles([]);
+      setUploadDescription("");
+      setUploadProgress(100);
+      await onScanComplete();
+      setMessage(`Successfully uploaded ${uploadFiles.length} video(s) to cloud storage.`);
+    } catch (err) {
+      setError(err.response?.data?.message || err.response?.data?.detail || err.message || "Cloud upload failed.");
+      setMessage("");
+    } finally {
+      setUploading(false);
+      setBusy(false);
+    }
+  };
+
   const handleScan = async () => {
     setBusy(true);
     setMessage("Scanning registered folders. Please wait...");
@@ -258,6 +301,26 @@ function ManageLibrary({ onScanComplete }) {
           <h2>Manage Library</h2>
           <p>Add folders and scan your media collection.</p>
         </div>
+      </div>
+
+      <div className="manager-panel">
+        <h3>Upload videos to cloud</h3>
+        <p className="manager-hint">Videos are stored privately in Backblaze B2 and their details are saved in your cloud library.</p>
+        <form onSubmit={handleCloudUpload} className="cloud-upload-form">
+          <label className="upload-label">Choose video files</label>
+          <input type="file" accept="video/*,.mkv,.avi,.mov,.mp4,.webm" multiple onChange={(e) => setUploadFiles(Array.from(e.target.files || []))} />
+          {uploadFiles.length > 0 && <p className="manager-hint">{uploadFiles.length} file(s) selected · {(uploadFiles.reduce((sum, file) => sum + file.size, 0) / (1024 ** 3)).toFixed(2)} GB total</p>}
+          <label className="upload-label" htmlFor="upload-category">Category</label>
+          <select id="upload-category" value={uploadCategory} onChange={(e) => setUploadCategory(e.target.value)}>
+            <option value="Movies">Movies</option>
+            <option value="Series">Series</option>
+            <option value="Uncategorized">Uncategorized</option>
+          </select>
+          <label className="upload-label" htmlFor="upload-description">Description (optional)</label>
+          <textarea id="upload-description" value={uploadDescription} onChange={(e) => setUploadDescription(e.target.value)} placeholder="Add a description for these videos" rows="3" />
+          <button className="primary-button" disabled={busy || uploadFiles.length === 0}>{uploading ? `Uploading ${uploadProgress}%` : "Upload to Cloud"}</button>
+          {uploading && <progress className="upload-progress" max="100" value={uploadProgress} />}
+        </form>
       </div>
 
       <div className="manager-panel">
@@ -358,7 +421,9 @@ function App() {
     }
 
     const confirmed = window.confirm(
-      `Remove "${video.title}" from MediaVault?\n\nThe original video file will NOT be deleted.`
+      video.storageType === "CLOUD"
+        ? `Permanently delete "${video.title}" and its cloud file from MediaVault?`
+        : `Remove "${video.title}" from MediaVault?\n\nThe original video file will NOT be deleted.`
     );
 
     if (!confirmed) return;

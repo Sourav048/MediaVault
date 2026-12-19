@@ -12,14 +12,39 @@ const getAdminConfig = () => {
 };
 
 export const getAllVideos = async () => {
+  const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+  const cloudBase = (import.meta.env.VITE_CLOUD_API_URL || "").replace(/\/$/, "");
+  // On a cloud-only deployment both variables may point to the same service.
+  // Do not fetch the same /api/videos collection twice or mislabel cloud IDs.
+  if (cloudBase && apiBase === cloudBase) {
+    return (await cloudApi.get("/api/videos")).data;
+  }
   const [localResult, cloudResult] = await Promise.allSettled([
     api.get("/videos"),
-    import.meta.env.VITE_CLOUD_API_URL ? cloudApi.get("/api/videos") : Promise.resolve({ data: [] }),
+    cloudBase ? cloudApi.get("/api/videos") : Promise.resolve({ data: [] }),
   ]);
   const local = localResult.status === "fulfilled" ? localResult.value.data.map(v => ({ ...v, storageType: "LOCAL" })) : [];
   const cloud = cloudResult.status === "fulfilled" ? cloudResult.value.data : [];
   if (localResult.status === "rejected" && cloudResult.status === "rejected") throw localResult.reason;
   return [...cloud, ...local].sort((a,b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0));
+};
+
+
+export const uploadCloudVideo = async (file, metadata = {}, onProgress) => {
+  if (!import.meta.env.VITE_CLOUD_API_URL) {
+    throw new Error("Cloud API is not configured. Set VITE_CLOUD_API_URL in the frontend deployment.");
+  }
+  const form = new FormData();
+  form.append("file", file);
+  form.append("title", metadata.title || file.name);
+  form.append("description", metadata.description || "");
+  form.append("category", metadata.category || "Uncategorized");
+  return (await cloudApi.post("/api/videos", form, {
+    ...getAdminConfig(),
+    onUploadProgress: (event) => {
+      if (onProgress && event.total) onProgress(Math.round((event.loaded * 100) / event.total));
+    },
+  })).data;
 };
 
 export const deleteVideo = async (id) => {
