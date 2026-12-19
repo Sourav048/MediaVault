@@ -268,7 +268,7 @@ function ManageLibrary({ onScanComplete }) {
             type="text"
             value={folderPath}
             onChange={(e) => setFolderPath(e.target.value)}
-            placeholder="C:\Users\Soura\Downloads\MediaVaultLibrary\Movies"
+            placeholder="Enter media folder path"
           />
 
           <button className="primary-button" disabled={busy}>
