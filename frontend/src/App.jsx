@@ -792,7 +792,7 @@ function App() {
               }
             />
 
-            <Route path="/watch/:id" element={<VideoPlayer />} />
+            <Route path="/watch/:id" element={<VideoPlayer videos={videos} />} />
           </Routes>
         )}
       </main>
