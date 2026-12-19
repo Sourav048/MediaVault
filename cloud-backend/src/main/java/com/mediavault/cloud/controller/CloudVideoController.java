@@ -3,6 +3,8 @@ package com.mediavault.cloud.controller;
 import com.mediavault.cloud.model.CloudVideo;
 import com.mediavault.cloud.repository.CloudVideoRepository;
 import com.mediavault.cloud.service.B2StorageService;
+
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -62,7 +64,18 @@ public class CloudVideoController {
         storage.delete(v.getObjectKey()); repository.delete(v); return ResponseEntity.noContent().build();
     }
     private void requireOwner(String supplied) {
-        if(adminKey==null||adminKey.isBlank()||supplied==null||!java.security.MessageDigest.isEqual(adminKey.getBytes(java.nio.charset.StandardCharsets.UTF_8),supplied.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"Owner authentication required.");
+    String configuredKey = adminKey == null ? "" : adminKey.trim();
+    String suppliedKey = supplied == null ? "" : supplied.trim();
+
+    if (configuredKey.isBlank()
+            || suppliedKey.isBlank()
+            || !java.security.MessageDigest.isEqual(
+                    configuredKey.getBytes(StandardCharsets.UTF_8),
+                    suppliedKey.getBytes(StandardCharsets.UTF_8))) {
+        throw new ResponseStatusException(
+                HttpStatus.UNAUTHORIZED,
+                "Owner authentication required."
+        );
     }
+}
 }
