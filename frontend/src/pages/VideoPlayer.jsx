@@ -11,7 +11,23 @@ import {
   resolveCloudUrl,
   uploadVideoSubtitle,
   deleteVideoSubtitle,
+  saveCloudWatchProgress,
 } from "../services/api";
+
+function getSeriesKey(video) {
+  if (!video) return "";
+  if (video.seriesTitle && video.seriesTitle.trim()) return video.seriesTitle.trim();
+  const base = String(video.title || "").replace(/\.[^.]+$/, "");
+  const epMatch = base.match(/^(.*?)[.\s_-]+[Ss](\d{1,2})[Ee](\d{1,3})\b/) ||
+    base.match(/^(.*?)[.\s_-]+(\d{1,2})x(\d{1,2})\b/);
+  if (epMatch) {
+    return epMatch[1].replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+  }
+  return base
+    .replace(/\bS\d{1,2}E\d{1,3}\b.*$/i, "")
+    .replace(/\bSeason\s+\d+.*$/i, "")
+    .trim();
+}
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
@@ -295,20 +311,62 @@ function Icon({ name }) {
   }
 }
 
-function VideoPlayer({ videos = [], isOwner = false }) {
+function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
   const { id } = useParams();
   const navigate = useNavigate();
 
-  const currentIndex = useMemo(
-    () => videos.findIndex((v) => v.id === id),
+  const videoMeta = useMemo(
+    () => videos.find((v) => v.id === id),
     [videos, id]
   );
-  const videoMeta = currentIndex >= 0 ? videos[currentIndex] : undefined;
-  const prevVideo = currentIndex > 0 ? videos[currentIndex - 1] : null;
+
+  const playlist = useMemo(() => {
+    if (videoMeta?.category === "Series") {
+      const targetKey = getSeriesKey(videoMeta).toLowerCase();
+      if (targetKey) {
+        return videos
+          .filter(
+            (v) =>
+              v.category === "Series" &&
+              getSeriesKey(v).toLowerCase() === targetKey
+          )
+          .sort((a, b) => {
+            const sa = Number(a.seasonNumber || 1);
+            const sb = Number(b.seasonNumber || 1);
+            if (sa !== sb) return sa - sb;
+            const ea = Number(a.episodeNumber || 0);
+            const eb = Number(b.episodeNumber || 0);
+            if (ea !== eb) return ea - eb;
+            return (a.title || "").localeCompare(b.title || "");
+          });
+      }
+    }
+    return videos;
+  }, [videos, videoMeta]);
+
+  const currentIndex = useMemo(
+    () => playlist.findIndex((v) => v.id === id),
+    [playlist, id]
+  );
+  const prevVideo = currentIndex > 0 ? playlist[currentIndex - 1] : null;
   const nextVideo =
-    currentIndex >= 0 && currentIndex < videos.length - 1
-      ? videos[currentIndex + 1]
+    currentIndex >= 0 && currentIndex < playlist.length - 1
+      ? playlist[currentIndex + 1]
       : null;
+
+  const videoMetaRef = useRef(videoMeta);
+  const isOwnerRef = useRef(isOwner);
+  const onProgressSyncRef = useRef(onProgressSync);
+  const lastCloudSyncAtRef = useRef(0);
+  useEffect(() => {
+    videoMetaRef.current = videoMeta;
+  }, [videoMeta]);
+  useEffect(() => {
+    isOwnerRef.current = isOwner;
+  }, [isOwner]);
+  useEffect(() => {
+    onProgressSyncRef.current = onProgressSync;
+  }, [onProgressSync]);
 
   const videoRef = useRef(null);
   const altAudioRef = useRef(null);
@@ -1217,7 +1275,20 @@ function VideoPlayer({ videos = [], isOwner = false }) {
     if (!video) return;
 
     resumeAppliedRef.current = false;
+    lastCloudSyncAtRef.current = 0;
     const progressKey = `mediavault_progress_${id}`;
+
+    const pushProgressSync = (seconds, totalDur, force = false) => {
+      const cleanSec = Math.max(0, Math.floor(Number(seconds) || 0));
+      const cleanDur = Math.max(0, Math.floor(Number(totalDur) || 0));
+      const now = Date.now();
+      if (!force && now - lastCloudSyncAtRef.current < 15000) return;
+      lastCloudSyncAtRef.current = now;
+      onProgressSyncRef.current?.(id, cleanSec, cleanDur);
+      if (isOwnerRef.current && isCloudId(id)) {
+        saveCloudWatchProgress(id, cleanSec, cleanDur).catch(() => {});
+      }
+    };
 
     const attemptAutoDowngrade = () => {
       if (qualitySelectionRef.current !== "auto") return;
@@ -1253,8 +1324,10 @@ function VideoPlayer({ videos = [], isOwner = false }) {
       if (totalDur > 15 && realTime > 3) {
         if (totalDur - realTime < 8) {
           localStorage.removeItem(progressKey);
+          pushProgressSync(0, totalDur, false);
         } else {
           localStorage.setItem(progressKey, String(Math.floor(realTime)));
+          pushProgressSync(realTime, totalDur, false);
         }
       }
     };
@@ -1310,7 +1383,9 @@ function VideoPlayer({ videos = [], isOwner = false }) {
       const totalDur = fullDurationRef.current || rawDur || 0;
       if (!resumeAppliedRef.current && totalDur > 20) {
         resumeAppliedRef.current = true;
-        const saved = Number(localStorage.getItem(progressKey) || 0);
+        const localSaved = Number(localStorage.getItem(progressKey) || 0);
+        const serverSaved = Number(videoMetaRef.current?.watchProgressSeconds || 0);
+        const saved = Math.max(localSaved, serverSaved);
         if (saved > 5 && saved < totalDur - 8 && !inHlsOffset) {
           video.currentTime = saved;
           realCurrentTimeRef.current = saved;
@@ -1348,6 +1423,10 @@ function VideoPlayer({ videos = [], isOwner = false }) {
       clearTimeout(stallTimerRef.current);
       setShowControls(true);
       clearTimeout(hideTimerRef.current);
+      const totalDur = fullDurationRef.current || video.duration || 0;
+      if (realCurrentTimeRef.current > 5 && (totalDur <= 0 || totalDur - realCurrentTimeRef.current >= 8)) {
+        pushProgressSync(realCurrentTimeRef.current, totalDur, true);
+      }
     };
 
     const onEnded = () => {
@@ -1357,6 +1436,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
         setSleepOption("off");
       }
       localStorage.removeItem(progressKey);
+      pushProgressSync(0, fullDurationRef.current || video.duration || 0, true);
     };
 
     const onWaiting = () => {
@@ -1953,7 +2033,9 @@ function VideoPlayer({ videos = [], isOwner = false }) {
           };
 
           let startAt = 0;
-          const saved = Number(localStorage.getItem(`mediavault_progress_${id}`) || 0);
+          const localSaved = Number(localStorage.getItem(`mediavault_progress_${id}`) || 0);
+          const serverSaved = Number(videoMetaRef.current?.watchProgressSeconds || 0);
+          const saved = Math.max(localSaved, serverSaved);
           if (saved > 5 && (!probedDur || saved < probedDur - 8)) {
             startAt = saved;
             resumeAppliedRef.current = true;
@@ -2963,7 +3045,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                   className="playlist-nav-btn"
                   onClick={() => navigate(`/watch/${prevVideo.id}`)}
                 >
-                  ← Previous: {prevVideo.title}
+                  ← {videoMeta?.category === "Series" ? "Prev Episode" : "Previous"}: {prevVideo.title}
                 </button>
               )}
               {nextVideo && (
@@ -2972,7 +3054,7 @@ function VideoPlayer({ videos = [], isOwner = false }) {
                   className="playlist-nav-btn primary"
                   onClick={() => navigate(`/watch/${nextVideo.id}`)}
                 >
-                  Next: {nextVideo.title} →
+                  {videoMeta?.category === "Series" ? "Next Episode" : "Next"}: {nextVideo.title} →
                 </button>
               )}
             </div>

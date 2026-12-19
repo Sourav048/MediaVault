@@ -1,6 +1,5 @@
-﻿import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import { Routes, Route, NavLink, Link } from "react-router-dom";
-import { useRef } from "react";
 
 import {
   getAllVideos,
@@ -13,6 +12,11 @@ import {
   getThumbnailUrl,
   getCloudStorageInfo,
   updateCloudStorageQuota,
+  updateCloudVideoMetadata,
+  saveCloudWatchProgress,
+  toggleCloudWatchlist,
+  searchOnlineMetadata,
+  isCloudId,
 } from "./services/api";
 
 import VideoPlayer from "./pages/VideoPlayer";
@@ -32,7 +36,131 @@ function formatCloudBytes(bytes) {
   return `${scaled.toFixed(decimals)} ${units[idx]}`;
 }
 
-function VideoCard({ video, index, onRemove, isOwner }) {
+function formatDurationShort(seconds) {
+  const total = Math.floor(Number(seconds) || 0);
+  if (!Number.isFinite(total) || total <= 0) return "";
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  if (mins > 0) return `${mins}m`;
+  return `${secs}s`;
+}
+
+function formatTimestampShort(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatQualityBadge(height, width) {
+  const h = Number(height) || 0;
+  const w = Number(width) || 0;
+  if (h >= 2000 || w >= 3600) return "4K";
+  if (h >= 1000 || w >= 1800) return "1080p";
+  if (h >= 680 || w >= 1200) return "720p";
+  if (h >= 440) return "480p";
+  if (h > 0) return `${h}p`;
+  return "";
+}
+
+function cleanMediaFilename(filename) {
+  const base = String(filename || "").replace(/\.[^.]+$/, "");
+  const epMatch = base.match(/^(.*?)[.\s_-]+[Ss](\d{1,2})[Ee](\d{1,3})\b/) ||
+    base.match(/^(.*?)[.\s_-]+(\d{1,2})x(\d{1,2})\b/);
+
+  let rawTitle = base;
+  let seriesTitle = "";
+  let seasonNumber = null;
+  let episodeNumber = null;
+  let category = "Movies";
+
+  if (epMatch) {
+    seriesTitle = epMatch[1].replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+    seasonNumber = Number(epMatch[2]);
+    episodeNumber = Number(epMatch[3]);
+    category = "Series";
+    rawTitle = `${seriesTitle} S${String(seasonNumber).padStart(2, "0")}E${String(episodeNumber).padStart(2, "0")}`;
+  }
+
+  let releaseYear = null;
+  const yearMatch = base.match(/\b(19\d{2}|20\d{2})\b/);
+  if (yearMatch) {
+    const parsedYear = Number(yearMatch[1]);
+    if (parsedYear >= 1900 && parsedYear <= 2100) {
+      releaseYear = parsedYear;
+    }
+  }
+
+  if (!epMatch) {
+    let cleaned = base
+      .replace(/\[[^\]]*\]/g, " ")
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/[._]+/g, " ");
+    const cutoff = cleaned.search(/\b(19\d{2}|20\d{2}|2160p|1080p|720p|480p|4k|uhd|hdr|bluray|blu-ray|bdrip|brrip|webrip|web-dl|webdl|hdrip|dvdrip|x264|x265|h264|h265|hevc|av1|aac|ac3|dts|yts|rarbg|yify)\b/i);
+    if (cutoff > 2) {
+      cleaned = cleaned.slice(0, cutoff);
+    }
+    cleaned = cleaned.replace(/[-–]+$/g, "").replace(/\s+/g, " ").trim();
+    if (cleaned.length >= 2) {
+      rawTitle = cleaned;
+    } else {
+      rawTitle = base.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim() || base;
+    }
+  }
+
+  return {
+    title: rawTitle,
+    seriesTitle,
+    seasonNumber,
+    episodeNumber,
+    releaseYear,
+    category,
+  };
+}
+
+function getSeriesGroupKey(video) {
+  if (video.seriesTitle && video.seriesTitle.trim()) return video.seriesTitle.trim();
+  const parsed = cleanMediaFilename(video.title || video.originalFilename || "");
+  if (parsed.seriesTitle) return parsed.seriesTitle;
+  return String(video.title || "Untitled Series")
+    .replace(/\bS\d{1,2}E\d{1,3}\b.*$/i, "")
+    .replace(/\bSeason\s+\d+.*$/i, "")
+    .trim() || "Untitled Series";
+}
+
+function getSavedProgressSeconds(video) {
+  if (!video) return 0;
+  const serverSec = Number(video.watchProgressSeconds || 0);
+  const localSec = Number(localStorage.getItem(`mediavault_progress_${video.id}`) || 0);
+  return Math.max(serverSec, localSec);
+}
+
+function readLocalWatchlistIds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("mediavault_watchlist") || "[]");
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function VideoCard({
+  video,
+  index,
+  onRemove,
+  onEdit,
+  onToggleWatchlist,
+  inWatchlist,
+  onDismissProgress,
+  showResumeMeta = false,
+  isOwner,
+}) {
   const gradients = [
     "gradient-purple",
     "gradient-blue",
@@ -41,73 +169,203 @@ function VideoCard({ video, index, onRemove, isOwner }) {
     "gradient-green",
   ];
   const thumbnailUrl = getThumbnailUrl(video);
+  const qualityBadge = formatQualityBadge(video.videoHeight, video.videoWidth);
+  const durationBadge = formatDurationShort(video.durationSeconds);
+  const savedProgress = getSavedProgressSeconds(video);
+  const totalDur = Number(video.durationSeconds || 0);
+  const progressPct =
+    totalDur > 15 && savedProgress > 3
+      ? Math.min(100, Math.round((savedProgress / totalDur) * 100))
+      : savedProgress > 5
+        ? 18
+        : 0;
+
+  const metaParts = [];
+  if (video.category === "Series" && (video.seasonNumber || video.episodeNumber)) {
+    const s = video.seasonNumber ? `S${video.seasonNumber}` : "";
+    const e = video.episodeNumber ? `E${video.episodeNumber}` : "";
+    metaParts.push(`${s}${e}`);
+  } else if (video.releaseYear) {
+    metaParts.push(String(video.releaseYear));
+  }
+  metaParts.push(video.category || "Uncategorized");
+  if (video.size > 0) metaParts.push(formatCloudBytes(video.size));
 
   return (
     <div className="video-card">
+      <div className="video-card-media">
+        <Link to={`/watch/${video.id}`} className="video-card-link">
+          <div className={`video-thumbnail ${gradients[index % gradients.length]}`}>
+            {thumbnailUrl && (
+              <img
+                src={thumbnailUrl}
+                alt={video.title}
+                className="video-thumbnail-image"
+                loading="lazy"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+              />
+            )}
+
+            <span className="play-icon">▶</span>
+
+            <span className="thumbnail-category">
+              {video.category || "Video"}
+            </span>
+
+            {(qualityBadge || durationBadge) && (
+              <div className="thumbnail-badges-right">
+                {qualityBadge && <span className="thumb-badge quality">{qualityBadge}</span>}
+                {durationBadge && <span className="thumb-badge">{durationBadge}</span>}
+              </div>
+            )}
+
+            {progressPct > 0 && (
+              <div className="thumbnail-progress-track" aria-hidden="true">
+                <div className="thumbnail-progress-fill" style={{ width: `${progressPct}%` }} />
+              </div>
+            )}
+          </div>
+        </Link>
+
+        <button
+          type="button"
+          className={`watchlist-pill ${inWatchlist ? "active" : ""}`}
+          onClick={() => onToggleWatchlist(video)}
+          title={inWatchlist ? "Remove from My List" : "Add to My List"}
+          aria-label={inWatchlist ? "Remove from My List" : "Add to My List"}
+        >
+          {inWatchlist ? "✓" : "+"}
+        </button>
+
+        {showResumeMeta && onDismissProgress && (
+          <button
+            type="button"
+            className="dismiss-progress-btn"
+            onClick={() => onDismissProgress(video)}
+            title="Clear from Continue Watching"
+            aria-label="Clear from Continue Watching"
+          >
+            ×
+          </button>
+        )}
+      </div>
+
       <Link to={`/watch/${video.id}`} className="video-card-link">
-        <div className={`video-thumbnail ${gradients[index % gradients.length]}`}>
-          {thumbnailUrl && (
-            <img
-              src={thumbnailUrl}
-              alt={video.title}
-              className="video-thumbnail-image"
-              loading="lazy"
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
-              }}
-            />
-          )}
-
-          <span className="play-icon">▶</span>
-
-          <span className="thumbnail-category">
-            {video.category || "Video"}
-          </span>
-        </div>
-
         <div className="video-info">
           <h3>{video.title}</h3>
-          <p>{video.category || "Uncategorized"}</p>
+          <p>
+            {showResumeMeta && savedProgress > 5
+              ? totalDur > savedProgress
+                ? `Resume · ${formatDurationShort(totalDur - savedProgress)} left`
+                : `Resume at ${formatTimestampShort(savedProgress)}`
+              : metaParts.join(" · ")}
+          </p>
         </div>
       </Link>
 
       {isOwner && (
-        <button
-          className="remove-video-button"
-          onClick={() => onRemove(video)}
-          title="Remove from library"
-        >
-          Remove
-        </button>
+        <div className="card-owner-actions">
+          {isCloudId(video.id) && onEdit && (
+            <button
+              type="button"
+              className="edit-video-button"
+              onClick={() => onEdit(video)}
+              title="Edit details & poster"
+            >
+              Edit
+            </button>
+          )}
+          <button
+            type="button"
+            className="remove-video-button"
+            onClick={() => onRemove(video)}
+            title="Remove from library"
+          >
+            Remove
+          </button>
+        </div>
       )}
     </div>
   );
 }
 
-function VideoLibrary({ videos, title, onRemove, isOwner }) {
+function sortVideosList(list, sortBy) {
+  const copy = [...list];
+  switch (sortBy) {
+    case "title_asc":
+      return copy.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+    case "title_desc":
+      return copy.sort((a, b) => (b.title || "").localeCompare(a.title || ""));
+    case "size_desc":
+      return copy.sort((a, b) => Number(b.size || 0) - Number(a.size || 0));
+    case "year_desc":
+      return copy.sort((a, b) => Number(b.releaseYear || 0) - Number(a.releaseYear || 0));
+    case "newest":
+    default:
+      return copy.sort((a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0));
+  }
+}
+
+function VideoLibrary({
+  videos,
+  title,
+  subtitle,
+  onRemove,
+  onEdit,
+  onToggleWatchlist,
+  isInWatchlist,
+  isOwner,
+  emptyTitle = "No videos found",
+  emptyHint = "Your collection is waiting for something to play.",
+}) {
+  const [sortBy, setSortBy] = useState("newest");
+  const sortedVideos = useMemo(() => sortVideosList(videos, sortBy), [videos, sortBy]);
+
   return (
     <section className="library">
       <div className="section-heading">
         <div>
           <h2>{title}</h2>
-          <p>{videos.length} videos in your collection</p>
+          <p>{subtitle || `${videos.length} video(s) in this view`}</p>
         </div>
+
+        {videos.length > 1 && (
+          <div className="library-controls">
+            <select
+              className="library-sort-select"
+              aria-label="Sort videos"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+            >
+              <option value="newest">Newest First</option>
+              <option value="title_asc">Title A–Z</option>
+              <option value="title_desc">Title Z–A</option>
+              <option value="size_desc">Largest Size</option>
+              <option value="year_desc">Release Year</option>
+            </select>
+          </div>
+        )}
       </div>
 
-      {videos.length === 0 ? (
+      {sortedVideos.length === 0 ? (
         <div className="empty-state">
           <span>🎬</span>
-          <h3>No videos found</h3>
-          <p>Your collection is waiting for something to play.</p>
+          <h3>{emptyTitle}</h3>
+          <p>{emptyHint}</p>
         </div>
       ) : (
         <div className="video-grid">
-          {videos.map((video, index) => (
+          {sortedVideos.map((video, index) => (
             <VideoCard
               key={video.id}
               video={video}
               index={index}
               onRemove={onRemove}
+              onEdit={onEdit}
+              onToggleWatchlist={onToggleWatchlist}
+              inWatchlist={isInWatchlist(video)}
               isOwner={isOwner}
             />
           ))}
@@ -117,8 +375,217 @@ function VideoLibrary({ videos, title, onRemove, isOwner }) {
   );
 }
 
-function Home({ videos, onRemove, isOwner }) {
+function SeriesLibrary({
+  videos,
+  onRemove,
+  onEdit,
+  onToggleWatchlist,
+  isInWatchlist,
+  isOwner,
+}) {
+  const [selectedShow, setSelectedShow] = useState(null);
+  const [selectedSeason, setSelectedSeason] = useState("all");
+
+  const shows = useMemo(() => {
+    const groups = new Map();
+    videos.forEach((v) => {
+      const key = getSeriesGroupKey(v);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(v);
+    });
+
+    return Array.from(groups.entries())
+      .map(([name, episodes]) => {
+        const sorted = [...episodes].sort((a, b) => {
+          const sa = Number(a.seasonNumber || 1);
+          const sb = Number(b.seasonNumber || 1);
+          if (sa !== sb) return sa - sb;
+          const ea = Number(a.episodeNumber || 0);
+          const eb = Number(b.episodeNumber || 0);
+          if (ea !== eb) return ea - eb;
+          return (a.title || "").localeCompare(b.title || "");
+        });
+        const seasons = Array.from(
+          new Set(sorted.map((ep) => Number(ep.seasonNumber || 1)))
+        ).sort((a, b) => a - b);
+        const cover = sorted.find((ep) => getThumbnailUrl(ep)) || sorted[0];
+        return {
+          name,
+          episodes: sorted,
+          seasons,
+          coverUrl: cover ? getThumbnailUrl(cover) : "",
+          firstEpisode: sorted[0],
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [videos]);
+
+  const activeShow = shows.find((s) => s.name === selectedShow) || null;
+
+  if (activeShow) {
+    const filteredEpisodes =
+      selectedSeason === "all"
+        ? activeShow.episodes
+        : activeShow.episodes.filter(
+            (ep) => String(ep.seasonNumber || 1) === String(selectedSeason)
+          );
+
+    return (
+      <section className="library">
+        <div className="section-heading">
+          <div>
+            <button
+              type="button"
+              className="storage-action-btn series-back-btn"
+              onClick={() => {
+                setSelectedShow(null);
+                setSelectedSeason("all");
+              }}
+            >
+              ← All Series
+            </button>
+            <h2>{activeShow.name}</h2>
+            <p>
+              {activeShow.seasons.length} season(s) · {activeShow.episodes.length} episode(s)
+            </p>
+          </div>
+
+          {activeShow.firstEpisode && (
+            <Link
+              to={`/watch/${activeShow.firstEpisode.id}`}
+              className="primary-button"
+            >
+              ▶ &nbsp; Play S{activeShow.firstEpisode.seasonNumber || 1} E{activeShow.firstEpisode.episodeNumber || 1}
+            </Link>
+          )}
+        </div>
+
+        {activeShow.seasons.length > 1 && (
+          <div className="season-tabs">
+            <button
+              type="button"
+              className={`season-tab ${selectedSeason === "all" ? "active" : ""}`}
+              onClick={() => setSelectedSeason("all")}
+            >
+              All Seasons
+            </button>
+            {activeShow.seasons.map((s) => (
+              <button
+                key={s}
+                type="button"
+                className={`season-tab ${String(selectedSeason) === String(s) ? "active" : ""}`}
+                onClick={() => setSelectedSeason(String(s))}
+              >
+                Season {s}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="video-grid">
+          {filteredEpisodes.map((ep, index) => (
+            <VideoCard
+              key={ep.id}
+              video={ep}
+              index={index}
+              onRemove={onRemove}
+              onEdit={onEdit}
+              onToggleWatchlist={onToggleWatchlist}
+              inWatchlist={isInWatchlist(ep)}
+              isOwner={isOwner}
+            />
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="library">
+      <div className="section-heading">
+        <div>
+          <h2>Series</h2>
+          <p>{shows.length} show(s) · {videos.length} episode(s)</p>
+        </div>
+      </div>
+
+      {shows.length === 0 ? (
+        <div className="empty-state">
+          <span>📺</span>
+          <h3>No series found</h3>
+          <p>Upload episodes with names like Show.Name.S01E01.mp4 or mark Category as Series.</p>
+        </div>
+      ) : (
+        <div className="video-grid">
+          {shows.map((show, index) => (
+            <div
+              key={show.name}
+              className="video-card series-show-card"
+              onClick={() => {
+                setSelectedShow(show.name);
+                setSelectedSeason("all");
+              }}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setSelectedShow(show.name);
+                  setSelectedSeason("all");
+                }
+              }}
+            >
+              <div className={`video-thumbnail gradient-${["purple", "blue", "pink", "orange", "green"][index % 5]}`}>
+                {show.coverUrl && (
+                  <img
+                    src={show.coverUrl}
+                    alt={show.name}
+                    className="video-thumbnail-image"
+                    loading="lazy"
+                  />
+                )}
+                <span className="play-icon">📺</span>
+                <span className="thumbnail-category">{show.episodes.length} Episodes</span>
+              </div>
+              <div className="video-info">
+                <h3>{show.name}</h3>
+                <p>{show.seasons.length} Season(s) · Click to browse</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Home({
+  videos,
+  onRemove,
+  onEdit,
+  onToggleWatchlist,
+  isInWatchlist,
+  onDismissProgress,
+  isOwner,
+}) {
   const featured = videos[0];
+
+  const continueWatching = useMemo(() => {
+    return videos
+      .filter((v) => {
+        const saved = getSavedProgressSeconds(v);
+        const dur = Number(v.durationSeconds || 0);
+        if (saved <= 5) return false;
+        if (dur > 20 && dur - saved < 12) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const ta = a.lastWatchedAt ? new Date(a.lastWatchedAt).getTime() : 0;
+        const tb = b.lastWatchedAt ? new Date(b.lastWatchedAt).getTime() : 0;
+        return tb - ta;
+      })
+      .slice(0, 8);
+  }, [videos]);
 
   return (
     <>
@@ -162,7 +629,7 @@ function Home({ videos, onRemove, isOwner }) {
         <div className="stat-card">
           <span className="stat-icon">🎞️</span>
           <div>
-            <h3>{videos.filter(v => v.category === "Movies").length}</h3>
+            <h3>{videos.filter((v) => v.category === "Movies").length}</h3>
             <p>Movies</p>
           </div>
         </div>
@@ -170,19 +637,282 @@ function Home({ videos, onRemove, isOwner }) {
         <div className="stat-card">
           <span className="stat-icon">📺</span>
           <div>
-            <h3>{videos.filter(v => v.category === "Series").length}</h3>
+            <h3>{videos.filter((v) => v.category === "Series").length}</h3>
             <p>Series</p>
           </div>
         </div>
       </div>
 
+      {continueWatching.length > 0 && (
+        <section className="library continue-section">
+          <div className="section-heading">
+            <div>
+              <h2>Continue Watching</h2>
+              <p>Pick up right where you left off</p>
+            </div>
+          </div>
+
+          <div className="video-grid">
+            {continueWatching.map((video, index) => (
+              <VideoCard
+                key={`cw-${video.id}`}
+                video={video}
+                index={index}
+                onRemove={onRemove}
+                onEdit={onEdit}
+                onToggleWatchlist={onToggleWatchlist}
+                inWatchlist={isInWatchlist(video)}
+                onDismissProgress={onDismissProgress}
+                showResumeMeta
+                isOwner={isOwner}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
       <VideoLibrary
         videos={videos}
         title="Your Collection"
         onRemove={onRemove}
+        onEdit={onEdit}
+        onToggleWatchlist={onToggleWatchlist}
+        isInWatchlist={isInWatchlist}
         isOwner={isOwner}
       />
     </>
+  );
+}
+
+function EditVideoModal({ video, onClose, onSaved, onAuthError }) {
+  const [title, setTitle] = useState(video.title || "");
+  const [category, setCategory] = useState(video.category || "Movies");
+  const [releaseYear, setReleaseYear] = useState(video.releaseYear ? String(video.releaseYear) : "");
+  const [seriesTitle, setSeriesTitle] = useState(video.seriesTitle || "");
+  const [seasonNumber, setSeasonNumber] = useState(video.seasonNumber ? String(video.seasonNumber) : "");
+  const [episodeNumber, setEpisodeNumber] = useState(video.episodeNumber ? String(video.episodeNumber) : "");
+  const [description, setDescription] = useState(video.description || "");
+  const [posterUrl, setPosterUrl] = useState(video.posterUrl || "");
+  const [thumbnailFile, setThumbnailFile] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const [lookupQuery, setLookupQuery] = useState(() => {
+    const parsed = cleanMediaFilename(video.title || video.originalFilename || "");
+    return parsed.seriesTitle || parsed.title || video.title || "";
+  });
+  const [searching, setSearching] = useState(false);
+  const [lookupResults, setLookupResults] = useState([]);
+
+  const handleLookup = async (e) => {
+    if (e) e.preventDefault();
+    const q = lookupQuery.trim();
+    if (q.length < 2) return;
+    setSearching(true);
+    setError("");
+    try {
+      const results = await searchOnlineMetadata(
+        q,
+        category === "Series" ? "series" : category === "Movies" ? "movie" : "all"
+      );
+      setLookupResults(Array.isArray(results) ? results : []);
+      if (!results || results.length === 0) {
+        setError("No online matches found. Try a shorter movie or show title.");
+      }
+    } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Owner key rejected. Please unlock again.");
+        return;
+      }
+      setError("Could not search movie metadata right now.");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const applyLookupResult = (item) => {
+    if (item.category === "Series") {
+      setCategory("Series");
+      setSeriesTitle(item.title || seriesTitle);
+      if (seasonNumber || episodeNumber) {
+        const s = seasonNumber ? `S${String(seasonNumber).padStart(2, "0")}` : "";
+        const ep = episodeNumber ? `E${String(episodeNumber).padStart(2, "0")}` : "";
+        setTitle(`${item.title} ${s}${ep}`.trim());
+      } else {
+        setTitle(item.title || title);
+      }
+    } else {
+      setCategory(item.category || "Movies");
+      setTitle(item.title || title);
+    }
+    if (item.releaseYear) setReleaseYear(String(item.releaseYear));
+    if (item.description) setDescription(item.description);
+    if (item.posterUrl) {
+      setPosterUrl(item.posterUrl);
+      setThumbnailFile(null);
+    }
+    setLookupResults([]);
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      setError("Title cannot be empty.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await updateCloudVideoMetadata(video.id, {
+        title: title.trim(),
+        description,
+        category,
+        seriesTitle: category === "Series" ? seriesTitle.trim() : "",
+        seasonNumber: category === "Series" && seasonNumber ? Number(seasonNumber) : null,
+        episodeNumber: category === "Series" && episodeNumber ? Number(episodeNumber) : null,
+        releaseYear: releaseYear ? Number(releaseYear) : null,
+        posterUrl: thumbnailFile ? "" : posterUrl.trim(),
+        thumbnailFile,
+      });
+      onSaved(updated);
+      onClose();
+    } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Owner key rejected. Please unlock again.");
+        return;
+      }
+      setError(err.response?.data?.message || err.message || "Failed to update video details.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const [localPreviewUrl, setLocalPreviewUrl] = useState("");
+  useEffect(() => {
+    if (!thumbnailFile) {
+      setLocalPreviewUrl("");
+      return;
+    }
+    const url = URL.createObjectURL(thumbnailFile);
+    setLocalPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [thumbnailFile]);
+
+  const previewImage = localPreviewUrl || posterUrl || getThumbnailUrl(video);
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit video details">
+      <div className="modal-card">
+        <div className="modal-header">
+          <h3>Edit Details &amp; Poster</h3>
+          <button type="button" className="storage-action-btn" onClick={onClose} disabled={saving}>
+            Close
+          </button>
+        </div>
+
+        <div className="lookup-box">
+          <div className="lookup-row">
+            <input
+              type="text"
+              value={lookupQuery}
+              onChange={(e) => setLookupQuery(e.target.value)}
+              placeholder="Search movie/show to auto-fill poster & info..."
+            />
+            <button
+              type="button"
+              className="storage-action-btn"
+              onClick={handleLookup}
+              disabled={searching || lookupQuery.trim().length < 2}
+            >
+              {searching ? "Searching..." : "Auto-Fill"}
+            </button>
+          </div>
+
+          {lookupResults.length > 0 && (
+            <div className="lookup-results">
+              {lookupResults.map((item, idx) => (
+                <button
+                  type="button"
+                  key={`${item.title}-${idx}`}
+                  className="lookup-result-item"
+                  onClick={() => applyLookupResult(item)}
+                >
+                  {item.posterUrl && <img src={item.posterUrl} alt="" />}
+                  <div>
+                    <strong>{item.title} {item.releaseYear ? `(${item.releaseYear})` : ""}</strong>
+                    <span>{item.category} · {item.source}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <form onSubmit={handleSubmit} className="cloud-upload-form">
+          <div className="edit-modal-grid">
+            <div>
+              <label className="upload-label" htmlFor="edit-title">Title</label>
+              <input id="edit-title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} required />
+            </div>
+            <div>
+              <label className="upload-label" htmlFor="edit-year">Release Year</label>
+              <input id="edit-year" type="number" min="1900" max="2100" value={releaseYear} onChange={(e) => setReleaseYear(e.target.value)} placeholder="2021" />
+            </div>
+          </div>
+
+          <label className="upload-label" htmlFor="edit-category">Category</label>
+          <select id="edit-category" value={category} onChange={(e) => setCategory(e.target.value)}>
+            <option value="Movies">Movies</option>
+            <option value="Series">Series</option>
+            <option value="Uncategorized">Uncategorized</option>
+          </select>
+
+          {category === "Series" && (
+            <div className="edit-series-grid">
+              <div>
+                <label className="upload-label" htmlFor="edit-series-name">Show Name</label>
+                <input id="edit-series-name" type="text" value={seriesTitle} onChange={(e) => setSeriesTitle(e.target.value)} placeholder="e.g. Breaking Bad" />
+              </div>
+              <div>
+                <label className="upload-label" htmlFor="edit-season">Season</label>
+                <input id="edit-season" type="number" min="1" value={seasonNumber} onChange={(e) => setSeasonNumber(e.target.value)} placeholder="1" />
+              </div>
+              <div>
+                <label className="upload-label" htmlFor="edit-episode">Episode</label>
+                <input id="edit-episode" type="number" min="1" value={episodeNumber} onChange={(e) => setEpisodeNumber(e.target.value)} placeholder="1" />
+              </div>
+            </div>
+          )}
+
+          <label className="upload-label" htmlFor="edit-description">Description</label>
+          <textarea id="edit-description" rows="3" value={description} onChange={(e) => setDescription(e.target.value)} />
+
+          <div className="edit-poster-row">
+            {previewImage && <img src={previewImage} alt="Poster preview" className="edit-poster-preview" />}
+            <div className="edit-poster-inputs">
+              <label className="upload-label" htmlFor="edit-poster-file">Custom Poster Image (optional)</label>
+              <input
+                id="edit-poster-file"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => setThumbnailFile(e.target.files?.[0] || null)}
+              />
+            </div>
+          </div>
+
+          {error && <div className="manager-error">{error}</div>}
+
+          <div className="modal-footer">
+            <button type="button" className="storage-action-btn" onClick={onClose} disabled={saving}>
+              Cancel
+            </button>
+            <button type="submit" className="primary-button" disabled={saving}>
+              {saving ? "Saving..." : "Save Changes"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   );
 }
 
@@ -270,16 +1000,23 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   const [error, setError] = useState("");
   const [uploadFiles, setUploadFiles] = useState([]);
   const [subtitleFiles, setSubtitleFiles] = useState([]);
+  const [uploadTitle, setUploadTitle] = useState("");
   const [uploadCategory, setUploadCategory] = useState("Movies");
+  const [uploadSeriesTitle, setUploadSeriesTitle] = useState("");
+  const [uploadSeason, setUploadSeason] = useState("");
+  const [uploadEpisode, setUploadEpisode] = useState("");
+  const [uploadYear, setUploadYear] = useState("");
+  const [uploadPosterUrl, setUploadPosterUrl] = useState("");
   const [uploadDescription, setUploadDescription] = useState("");
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
+  const [autoFilling, setAutoFilling] = useState(false);
 
   const [storageInfo, setStorageInfo] = useState(null);
   const [storageLoading, setStorageLoading] = useState(cloudMode);
   const [storageError, setStorageError] = useState("");
   const [editingQuota, setEditingQuota] = useState(false);
-  const [quotaInputGb, setQuotaInputGb] = useState("10");
+  const [quotaInputGb, setQuotaInputGb] = useState("9.31");
   const [savingQuota, setSavingQuota] = useState(false);
 
   const loadCloudStorage = async () => {
@@ -343,11 +1080,13 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     }
     let active = true;
     getAllFolders()
-      .then(data => { if (active) setFolders(data); })
-      .catch(err => {
-        if (active) setError(err.response?.status === 401
-          ? "Invalid owner key. Please unlock management again."
-          : "Unable to load registered folders.");
+      .then((data) => { if (active) setFolders(data); })
+      .catch((err) => {
+        if (active) {
+          setError(err.response?.status === 401
+            ? "Invalid owner key. Please unlock management again."
+            : "Unable to load registered folders.");
+        }
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -378,25 +1117,80 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     }
   };
 
+  const handleFilesSelected = (filesList) => {
+    const files = Array.from(filesList || []);
+    setUploadFiles(files);
+    setUploadPosterUrl("");
+    if (files.length === 1) {
+      const parsed = cleanMediaFilename(files[0].name);
+      setUploadTitle(parsed.title);
+      setUploadCategory(parsed.category);
+      setUploadSeriesTitle(parsed.seriesTitle || "");
+      setUploadSeason(parsed.seasonNumber ? String(parsed.seasonNumber) : "");
+      setUploadEpisode(parsed.episodeNumber ? String(parsed.episodeNumber) : "");
+      setUploadYear(parsed.releaseYear ? String(parsed.releaseYear) : "");
+    } else if (files.length > 1) {
+      const parsedFirst = cleanMediaFilename(files[0].name);
+      setUploadTitle("");
+      setUploadCategory(parsedFirst.category);
+      setUploadSeriesTitle(parsedFirst.seriesTitle || "");
+      setUploadSeason("");
+      setUploadEpisode("");
+      setUploadYear("");
+    }
+  };
+
+  const handleAutoFillUpload = async () => {
+    const q = (uploadSeriesTitle || uploadTitle).trim();
+    if (q.length < 2) return;
+    setAutoFilling(true);
+    setError("");
+    try {
+      const results = await searchOnlineMetadata(
+        q,
+        uploadCategory === "Series" ? "series" : uploadCategory === "Movies" ? "movie" : "all"
+      );
+      if (results && results.length > 0) {
+        const best = results[0];
+        if (best.category === "Series") {
+          setUploadCategory("Series");
+          setUploadSeriesTitle(best.title || uploadSeriesTitle);
+        } else {
+          setUploadTitle(best.title || uploadTitle);
+        }
+        if (best.releaseYear) setUploadYear(String(best.releaseYear));
+        if (best.description && !uploadDescription.trim()) setUploadDescription(best.description);
+        if (best.posterUrl) setUploadPosterUrl(best.posterUrl);
+        setMessage(`Matched "${best.title}" (${best.source}).`);
+      } else {
+        setError("No online poster/info match found for that title.");
+      }
+    } catch {
+      setError("Could not look up movie info right now.");
+    } finally {
+      setAutoFilling(false);
+    }
+  };
+
   const handleAddFolder = async (e) => {
     e.preventDefault();
-
     if (!folderPath.trim()) return;
-
     setBusy(true);
     setMessage("");
     setError("");
-
     try {
       await registerFolder(folderPath.trim());
       setFolderPath("");
       setMessage("Folder registered successfully.");
       await loadFolders();
     } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Owner key was rejected (401). Please enter your current owner key.");
+        return;
+      }
       setError(
         err.response?.data?.detail ||
-        err.response?.data?.message ||
-        "Could not register folder. Check the path and owner key."
+        "Could not register folder. Check that the folder exists inside MediaVaultLibrary."
       );
     } finally {
       setBusy(false);
@@ -404,27 +1198,27 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   };
 
   const captureVideoThumbnail = (file) => new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
+    const objectUrl = URL.createObjectURL(file);
     const video = document.createElement("video");
     let settled = false;
     const finish = (blob) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(timeout);
       video.removeAttribute("src");
       video.load();
-      URL.revokeObjectURL(url);
+      URL.revokeObjectURL(objectUrl);
       resolve(blob);
     };
-    const timer = setTimeout(() => finish(null), 3500);
+    const timeout = setTimeout(() => finish(null), 3500);
     video.muted = true;
     video.playsInline = true;
     video.preload = "metadata";
     video.onloadedmetadata = () => {
-      const targetTime = Number.isFinite(video.duration) && video.duration > 1.5
+      const target = Number.isFinite(video.duration) && video.duration > 1.5
         ? Math.min(2, video.duration * 0.1)
         : 0;
-      video.currentTime = targetTime;
+      video.currentTime = target;
     };
     video.onseeked = () => {
       try {
@@ -441,7 +1235,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
       }
     };
     video.onerror = () => finish(null);
-    video.src = url;
+    video.src = objectUrl;
   });
 
   const handleCloudUpload = async (e) => {
@@ -461,11 +1255,21 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     try {
       for (let index = 0; index < uploadFiles.length; index++) {
         const file = uploadFiles[index];
+        const parsed = cleanMediaFilename(file.name);
         const baseProgress = (index / uploadFiles.length) * 100;
-        const thumbnailBlob = await captureVideoThumbnail(file);
+        const thumbnailBlob = uploadPosterUrl ? null : await captureVideoThumbnail(file);
         await uploadCloudVideo(
           file,
-          { title: file.name.replace(/\.[^.]+$/, ""), description: uploadDescription, category: uploadCategory },
+          {
+            title: uploadFiles.length === 1 && uploadTitle.trim() ? uploadTitle.trim() : parsed.title,
+            description: uploadDescription,
+            category: uploadFiles.length === 1 ? uploadCategory : parsed.category,
+            seriesTitle: uploadFiles.length === 1 && uploadSeriesTitle.trim() ? uploadSeriesTitle.trim() : parsed.seriesTitle,
+            seasonNumber: uploadFiles.length === 1 && uploadSeason ? Number(uploadSeason) : parsed.seasonNumber,
+            episodeNumber: uploadFiles.length === 1 && uploadEpisode ? Number(uploadEpisode) : parsed.episodeNumber,
+            releaseYear: uploadFiles.length === 1 && uploadYear ? Number(uploadYear) : parsed.releaseYear,
+            posterUrl: uploadFiles.length === 1 ? uploadPosterUrl : "",
+          },
           (percent) => setUploadProgress(Math.round(baseProgress + percent / uploadFiles.length)),
           thumbnailBlob,
           subtitleFiles
@@ -476,6 +1280,12 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
       setSubtitleFiles([]);
       if (fileInput.current) fileInput.current.value = "";
       if (subFileInput.current) subFileInput.current.value = "";
+      setUploadTitle("");
+      setUploadSeriesTitle("");
+      setUploadSeason("");
+      setUploadEpisode("");
+      setUploadYear("");
+      setUploadPosterUrl("");
       setUploadDescription("");
       setUploadProgress(100);
       setMessage(`Successfully uploaded ${uploadFiles.length} video(s) to cloud storage.`);
@@ -506,25 +1316,20 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     setBusy(true);
     setMessage("Scanning registered folders. Please wait...");
     setError("");
-
     try {
       const result = await scanVideos();
       await onScanComplete();
       setMessage(result || "Library scan completed successfully.");
     } catch (err) {
-      setError(
-        err.response?.data?.detail ||
-        "Library scanning failed. Check the backend."
-      );
+      setError(err.response?.data?.detail || "Library scanning failed. Check the backend.");
       setMessage("");
     } finally {
       setBusy(false);
     }
   };
 
-  const selectedTotalBytes =
-    uploadFiles.reduce((sum, file) => sum + file.size, 0) +
-    subtitleFiles.reduce((sum, file) => sum + file.size, 0);
+  const selectedTotalBytes = uploadFiles.reduce((sum, f) => sum + f.size, 0) +
+    subtitleFiles.reduce((sum, f) => sum + f.size, 0);
   const exceedsRemaining = Boolean(
     storageInfo && selectedTotalBytes > 0 && selectedTotalBytes > storageInfo.remainingBytes
   );
@@ -536,7 +1341,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
       <div className="section-heading">
         <div>
           <h2>Manage Library</h2>
-          <p>{cloudMode ? "Upload videos to your cloud collection." : "Add folders and scan your media collection."}</p>
+          <p>{cloudMode ? "Upload videos to your cloud collection." : "Register folders inside MediaVaultLibrary and scan your media."}</p>
         </div>
         <div className="section-actions">
           <button type="button" className="remove-video-button" onClick={onLockOwner}>
@@ -582,7 +1387,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
               <input
                 id="storage-quota-gb"
                 type="number"
-                step="0.1"
+                step="0.01"
                 min="0.1"
                 max="100000"
                 value={quotaInputGb}
@@ -648,10 +1453,18 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
 
       <div className="manager-panel">
         <h3>Upload videos to cloud</h3>
-        <p className="manager-hint">Videos are stored privately in Backblaze B2 and their details are saved in your cloud library.</p>
+        <p className="manager-hint">Videos upload directly to Backblaze B2 in chunks and filenames are auto-cleaned for your library.</p>
         <form onSubmit={handleCloudUpload} className="cloud-upload-form">
           <label className="upload-label" htmlFor="cloud-video-files">Choose video files</label>
-          <input ref={fileInput} id="cloud-video-files" type="file" disabled={busy} accept="video/*,.mkv,.avi,.mov,.mp4,.webm" multiple onChange={(e) => setUploadFiles(Array.from(e.target.files || []))} />
+          <input
+            ref={fileInput}
+            id="cloud-video-files"
+            type="file"
+            disabled={busy}
+            accept="video/*,.mkv,.avi,.mov,.mp4,.webm"
+            multiple
+            onChange={(e) => handleFilesSelected(e.target.files)}
+          />
           {uploadFiles.length > 0 && (
             <p className="manager-hint">
               {uploadFiles.length} file(s) selected · {formatCloudBytes(selectedTotalBytes)} total
@@ -663,11 +1476,57 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
               {formatCloudBytes(storageInfo.remainingBytes)} storage limit. Free up space, enable billing on B2, or update your limit.
             </div>
           )}
-          {uploadFiles.length > 0 && (
+          {uploadFiles.length === 1 && (
+            <div className="upload-meta-card">
+              <div className="edit-modal-grid">
+                <div>
+                  <label className="upload-label" htmlFor="upload-title">Clean Title</label>
+                  <input
+                    id="upload-title"
+                    type="text"
+                    value={uploadTitle}
+                    onChange={(e) => setUploadTitle(e.target.value)}
+                    disabled={busy}
+                    placeholder="Movie or episode title"
+                  />
+                </div>
+                <div>
+                  <label className="upload-label" htmlFor="upload-year">Year (optional)</label>
+                  <input
+                    id="upload-year"
+                    type="number"
+                    min="1900"
+                    max="2100"
+                    value={uploadYear}
+                    onChange={(e) => setUploadYear(e.target.value)}
+                    disabled={busy}
+                    placeholder="2021"
+                  />
+                </div>
+              </div>
+              <div className="upload-autofill-row">
+                <button
+                  type="button"
+                  className="storage-action-btn"
+                  onClick={handleAutoFillUpload}
+                  disabled={busy || autoFilling || (uploadSeriesTitle || uploadTitle).trim().length < 2}
+                >
+                  {autoFilling ? "Looking up..." : "Auto-Fill Poster & Description"}
+                </button>
+                {uploadPosterUrl && <span className="manager-hint">✓ Poster matched</span>}
+              </div>
+            </div>
+          )}
+          {uploadFiles.length > 1 && (
             <ul className="manager-hint" aria-label="Files awaiting upload">
-              {uploadFiles.map((file, index) => <li key={`${file.name}-${index}`}>{file.name}</li>)}
+              {uploadFiles.map((file, index) => (
+                <li key={`${file.name}-${index}`}>
+                  {cleanMediaFilename(file.name).title} ({file.name})
+                </li>
+              ))}
             </ul>
           )}
+
           <label className="upload-label" htmlFor="cloud-subtitle-files">Subtitles (optional .srt / .vtt)</label>
           <input
             ref={subFileInput}
@@ -683,12 +1542,31 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
               {subtitleFiles.length} subtitle file(s): {subtitleFiles.map((file) => file.name).join(", ")}
             </p>
           )}
+
           <label className="upload-label" htmlFor="upload-category">Category</label>
           <select id="upload-category" value={uploadCategory} onChange={(e) => setUploadCategory(e.target.value)}>
             <option value="Movies">Movies</option>
             <option value="Series">Series</option>
             <option value="Uncategorized">Uncategorized</option>
           </select>
+
+          {uploadCategory === "Series" && uploadFiles.length <= 1 && (
+            <div className="edit-series-grid">
+              <div>
+                <label className="upload-label" htmlFor="upload-series-title">Show Name</label>
+                <input id="upload-series-title" type="text" value={uploadSeriesTitle} onChange={(e) => setUploadSeriesTitle(e.target.value)} disabled={busy} placeholder="Show name" />
+              </div>
+              <div>
+                <label className="upload-label" htmlFor="upload-season">Season</label>
+                <input id="upload-season" type="number" min="1" value={uploadSeason} onChange={(e) => setUploadSeason(e.target.value)} disabled={busy} placeholder="1" />
+              </div>
+              <div>
+                <label className="upload-label" htmlFor="upload-episode">Episode</label>
+                <input id="upload-episode" type="number" min="1" value={uploadEpisode} onChange={(e) => setUploadEpisode(e.target.value)} disabled={busy} placeholder="1" />
+              </div>
+            </div>
+          )}
+
           <label className="upload-label" htmlFor="upload-description">Description (optional)</label>
           <textarea id="upload-description" value={uploadDescription} onChange={(e) => setUploadDescription(e.target.value)} placeholder="Add a description for these videos" rows="3" />
           <button className="primary-button" disabled={busy || uploadFiles.length === 0}>{uploading ? `Uploading ${uploadProgress}%` : "Upload to Cloud"}</button>
@@ -696,63 +1574,53 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
         </form>
       </div>
 
-      {!cloudMode && <><div className="manager-panel">
-        <h3>Register a media folder</h3>
-
-        <form onSubmit={handleAddFolder} className="folder-form">
-          <input
-            type="text"
-            value={folderPath}
-            onChange={(e) => setFolderPath(e.target.value)}
-            placeholder="Enter media folder path"
-          />
-
-          <button className="primary-button" disabled={busy}>
-            Add Folder
-          </button>
-        </form>
-
-        <p className="manager-hint">
-          Folders must be inside your configured MediaVaultLibrary directory.
-        </p>
-      </div>
-
-      <div className="manager-panel">
-        <div className="section-heading">
-          <div>
-            <h3>Registered Folders</h3>
-            <p>{folders.length} folders registered</p>
+      {!cloudMode && (
+        <>
+          <div className="manager-panel">
+            <h3>Register a media folder</h3>
+            <form onSubmit={handleAddFolder} className="folder-form">
+              <input
+                type="text"
+                value={folderPath}
+                onChange={(e) => setFolderPath(e.target.value)}
+                placeholder="Enter media folder path"
+              />
+              <button className="primary-button" disabled={busy}>Add Folder</button>
+            </form>
+            <p className="manager-hint">Folders must be inside your configured MediaVaultLibrary directory.</p>
           </div>
 
-          <button
-            className="primary-button"
-            onClick={handleScan}
-            disabled={busy || folders.length === 0}
-          >
-            {busy ? "Please wait..." : "Scan Library"}
-          </button>
-        </div>
-
-        {loading ? (
-          <p>Loading folders...</p>
-        ) : folders.length === 0 ? (
-          <p>No folders registered yet.</p>
-        ) : (
-          <div className="folder-list">
-            {folders.map((folder) => (
-              <div className="folder-item" key={folder.id}>
-                <div className="folder-icon">📁</div>
-                <div>
-                  <h4>{folder.name}</h4>
-                  <p>{folder.path}</p>
-                </div>
+          <div className="manager-panel">
+            <div className="section-heading">
+              <div>
+                <h3>Registered Folders</h3>
+                <p>{folders.length} folders registered</p>
               </div>
-            ))}
+              <button className="primary-button" onClick={handleScan} disabled={busy || folders.length === 0}>
+                {busy ? "Please wait..." : "Scan Library"}
+              </button>
+            </div>
+            {loading ? (
+              <p>Loading folders...</p>
+            ) : folders.length === 0 ? (
+              <p>No folders registered yet.</p>
+            ) : (
+              <div className="folder-list">
+                {folders.map((folder) => (
+                  <div className="folder-item" key={folder.id}>
+                    <div className="folder-icon">📁</div>
+                    <div>
+                      <h4>{folder.name}</h4>
+                      <p>{folder.path}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
 
-      </>}
       {message && <div className="manager-message" role="status">{message}</div>}
       {error && <div className="manager-error">{error}</div>}
     </section>
@@ -765,6 +1633,8 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [slowWake, setSlowWake] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [editingVideo, setEditingVideo] = useState(null);
+  const [localWatchlist, setLocalWatchlist] = useState(() => readLocalWatchlistIds());
 
   const [adminKey, setAdminKey] = useState(
     () => (localStorage.getItem("mediavault_admin_key") || "").trim()
@@ -804,6 +1674,39 @@ function App() {
     setAuthError(typeof reason === "string" ? reason : "");
   };
 
+  const isInWatchlist = (video) => Boolean(video?.watchlist) || localWatchlist.has(video?.id);
+
+  const handleToggleWatchlist = async (video) => {
+    const next = !isInWatchlist(video);
+    const updatedSet = new Set(localWatchlist);
+    if (next) updatedSet.add(video.id);
+    else updatedSet.delete(video.id);
+    setLocalWatchlist(updatedSet);
+    localStorage.setItem("mediavault_watchlist", JSON.stringify(Array.from(updatedSet)));
+
+    setVideos((curr) =>
+      curr.map((v) => (v.id === video.id ? { ...v, watchlist: next } : v))
+    );
+
+    if (adminKey && isCloudId(video.id)) {
+      try {
+        await toggleCloudWatchlist(video.id, next);
+      } catch {
+        // Keep local toggle intact
+      }
+    }
+  };
+
+  const handleDismissProgress = async (video) => {
+    localStorage.removeItem(`mediavault_progress_${video.id}`);
+    setVideos((curr) =>
+      curr.map((v) => (v.id === video.id ? { ...v, watchProgressSeconds: 0, lastWatchedAt: null } : v))
+    );
+    if (adminKey && isCloudId(video.id)) {
+      saveCloudWatchProgress(video.id, 0, video.durationSeconds || 0).catch(() => {});
+    }
+  };
+
   const handleRemoveVideo = async (video) => {
     if (!adminKey) {
       unlockOwner();
@@ -820,20 +1723,31 @@ function App() {
 
     try {
       await deleteVideo(video.id);
-
-      setVideos((currentVideos) =>
-        currentVideos.filter((v) => v.id !== video.id)
-      );
+      setVideos((currentVideos) => currentVideos.filter((v) => v.id !== video.id));
     } catch (error) {
       if (error.response?.status === 401) {
         lockOwner();
         alert("Owner key rejected. Please unlock again.");
         return;
       }
-
       console.error("Video removal failed:", error);
       alert("Could not remove this video. Please try again.");
     }
+  };
+
+  const handleVideoProgressUpdated = (videoId, progressSeconds, durationSeconds) => {
+    setVideos((curr) =>
+      curr.map((v) =>
+        v.id === videoId
+          ? {
+              ...v,
+              watchProgressSeconds: progressSeconds,
+              durationSeconds: v.durationSeconds > 0 ? v.durationSeconds : durationSeconds || 0,
+              lastWatchedAt: progressSeconds > 0 ? new Date().toISOString() : null,
+            }
+          : v
+      )
+    );
   };
 
   useEffect(() => {
@@ -866,17 +1780,18 @@ function App() {
 
   const filteredVideos = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-
-    return videos.filter(video =>
-      (video.title || "").toLowerCase().includes(query)
-    );
+    if (!query) return videos;
+    return videos.filter((video) => {
+      const hay = `${video.title || ""} ${video.seriesTitle || ""} ${video.description || ""} ${video.category || ""} ${video.releaseYear || ""}`.toLowerCase();
+      return hay.includes(query);
+    });
   }, [videos, searchQuery]);
 
-  const movies = filteredVideos.filter(v => v.category === "Movies");
-  const series = filteredVideos.filter(v => v.category === "Series");
-
+  const movies = filteredVideos.filter((v) => v.category === "Movies");
+  const series = filteredVideos.filter((v) => v.category === "Series");
+  const myListVideos = filteredVideos.filter((v) => isInWatchlist(v));
   const recentlyAdded = [...filteredVideos].sort(
-    (a, b) => new Date(b.addedAt) - new Date(a.addedAt)
+    (a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0)
   );
 
   return (
@@ -904,6 +1819,10 @@ function App() {
             <span>▤</span> Series
           </NavLink>
 
+          <NavLink to="/my-list">
+            <span>♥</span> My List
+          </NavLink>
+
           <NavLink to="/recently-added">
             <span>◷</span> Recently Added
           </NavLink>
@@ -920,14 +1839,12 @@ function App() {
           </div>
 
           {adminKey && (
-            <button className="remove-video-button" onClick={lockOwner}>
+            <button className="remove-video-button" onClick={() => lockOwner("")}>
               Lock Owner Access
             </button>
           )}
 
-          <p className="sidebar-version">
-            MEDIAVAULT · PERSONAL EDITION
-          </p>
+          <p className="sidebar-version">MEDIAVAULT · PERSONAL EDITION</p>
         </div>
       </aside>
 
@@ -941,14 +1858,12 @@ function App() {
           <div className="topbar-right">
             <div className="search-box">
               <span>🔍</span>
-
               <input
                 type="text"
-                placeholder="Search videos..."
+                placeholder="Search titles, shows, years..."
                 value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
+                onChange={(e) => setSearchQuery(e.target.value)}
               />
-
               {searchQuery && (
                 <button onClick={() => setSearchQuery("")}>×</button>
               )}
@@ -973,11 +1888,7 @@ function App() {
             <span>⚠</span>
             <h3>Connection problem</h3>
             <p>{loadError}</p>
-
-            <button
-              className="primary-button"
-              onClick={() => window.location.reload()}
-            >
+            <button className="primary-button" onClick={() => window.location.reload()}>
               Try Again
             </button>
           </div>
@@ -1004,6 +1915,10 @@ function App() {
                 <Home
                   videos={filteredVideos}
                   onRemove={handleRemoveVideo}
+                  onEdit={setEditingVideo}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  isInWatchlist={isInWatchlist}
+                  onDismissProgress={handleDismissProgress}
                   isOwner={!!adminKey}
                 />
               }
@@ -1016,6 +1931,9 @@ function App() {
                   videos={movies}
                   title="Movies"
                   onRemove={handleRemoveVideo}
+                  onEdit={setEditingVideo}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  isInWatchlist={isInWatchlist}
                   isOwner={!!adminKey}
                 />
               }
@@ -1024,11 +1942,31 @@ function App() {
             <Route
               path="/series"
               element={
-                <VideoLibrary
+                <SeriesLibrary
                   videos={series}
-                  title="Series"
                   onRemove={handleRemoveVideo}
+                  onEdit={setEditingVideo}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  isInWatchlist={isInWatchlist}
                   isOwner={!!adminKey}
+                />
+              }
+            />
+
+            <Route
+              path="/my-list"
+              element={
+                <VideoLibrary
+                  videos={myListVideos}
+                  title="My List"
+                  subtitle={`${myListVideos.length} saved video(s)`}
+                  onRemove={handleRemoveVideo}
+                  onEdit={setEditingVideo}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  isInWatchlist={isInWatchlist}
+                  isOwner={!!adminKey}
+                  emptyTitle="Your Watchlist is empty"
+                  emptyHint="Click the + button on any movie or episode card to save it here."
                 />
               }
             />
@@ -1040,13 +1978,39 @@ function App() {
                   videos={recentlyAdded}
                   title="Recently Added"
                   onRemove={handleRemoveVideo}
+                  onEdit={setEditingVideo}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  isInWatchlist={isInWatchlist}
                   isOwner={!!adminKey}
                 />
               }
             />
 
-            <Route path="/watch/:id" element={<VideoPlayer videos={videos} isOwner={!!adminKey} />} />
+            <Route
+              path="/watch/:id"
+              element={
+                <VideoPlayer
+                  videos={videos}
+                  isOwner={!!adminKey}
+                  onProgressSync={handleVideoProgressUpdated}
+                />
+              }
+            />
           </Routes>
+        )}
+
+        {editingVideo && (
+          <EditVideoModal
+            video={editingVideo}
+            onClose={() => setEditingVideo(null)}
+            onSaved={(updated) => {
+              setVideos((curr) => curr.map((v) => (v.id === updated.id ? updated : v)));
+            }}
+            onAuthError={(msg) => {
+              setEditingVideo(null);
+              lockOwner(msg);
+            }}
+          />
         )}
       </main>
     </div>

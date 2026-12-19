@@ -10,6 +10,10 @@ import com.mediavault.cloud.repository.CloudVideoRepository;
 import com.mediavault.cloud.service.B2StorageService;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,38 +52,64 @@ public class CloudVideoController {
     private final B2StorageService storage;
     private final String adminKey;
     private final long defaultQuotaBytes;
+    private final String tmdbApiKey;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final HttpClient httpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(8))
+            .build();
 
     public CloudVideoController(
             CloudVideoRepository repository,
             CloudSettingsRepository settingsRepository,
             B2StorageService storage,
             @Value("${mediavault.admin-key}") String adminKey,
-            @Value("${mediavault.b2.quota-bytes:10000000000}") long defaultQuotaBytes) {
+            @Value("${mediavault.b2.quota-bytes:10000000000}") long defaultQuotaBytes,
+            @Value("${TMDB_API_KEY:}") String tmdbApiKey) {
         this.repository = repository;
         this.settingsRepository = settingsRepository;
         this.storage = storage;
         this.adminKey = adminKey;
         this.defaultQuotaBytes = defaultQuotaBytes > 0 ? defaultQuotaBytes : 10_000_000_000L;
+        this.tmdbApiKey = tmdbApiKey == null ? "" : tmdbApiKey.trim();
     }
 
     @GetMapping
     public List<Map<String, Object>> list() {
-        return repository.findAll().stream().map(v -> Map.<String, Object>ofEntries(
-                Map.entry("id", "cloud:" + v.getId()),
-                Map.entry("title", v.getTitle()),
-                Map.entry("description", v.getDescription() == null ? "" : v.getDescription()),
-                Map.entry("originalFilename", v.getOriginalFilename()),
-                Map.entry("contentType", v.getContentType()),
-                Map.entry("size", v.getSize()),
-                Map.entry("category", v.getCategory() == null ? "Uncategorized" : v.getCategory()),
-                Map.entry("addedAt", v.getAddedAt()),
-                Map.entry("storageType", "CLOUD"),
-                Map.entry("thumbnailUrl", (v.getThumbnailKey() != null && !v.getThumbnailKey().isBlank())
-                        ? storage.signedPlaybackUrl(v.getThumbnailKey(), "image/jpeg") : ""),
-                Map.entry("subtitleCount", v.getSubtitles() == null ? 0 : v.getSubtitles().size()),
-                Map.entry("audioTrackCount", v.getAudioTracks() == null ? 0 : v.getAudioTracks().size())
-        )).toList();
+        return repository.findAll().stream().map(this::toVideoDto).toList();
+    }
+
+    private Map<String, Object> toVideoDto(CloudVideo v) {
+        Map<String, Object> dto = new LinkedHashMap<>();
+        dto.put("id", "cloud:" + v.getId());
+        dto.put("title", v.getTitle());
+        dto.put("description", v.getDescription() == null ? "" : v.getDescription());
+        dto.put("originalFilename", v.getOriginalFilename());
+        dto.put("contentType", v.getContentType());
+        dto.put("size", v.getSize());
+        dto.put("category", v.getCategory() == null ? "Uncategorized" : v.getCategory());
+        dto.put("addedAt", v.getAddedAt());
+        dto.put("storageType", "CLOUD");
+        String resolvedThumb = "";
+        if (v.getThumbnailKey() != null && !v.getThumbnailKey().isBlank()) {
+            resolvedThumb = storage.signedPlaybackUrl(v.getThumbnailKey(), "image/jpeg");
+        } else if (v.getPosterUrl() != null && !v.getPosterUrl().isBlank()) {
+            resolvedThumb = v.getPosterUrl();
+        }
+        dto.put("thumbnailUrl", resolvedThumb);
+        dto.put("posterUrl", v.getPosterUrl() == null ? "" : v.getPosterUrl());
+        dto.put("videoWidth", v.getVideoWidth());
+        dto.put("videoHeight", v.getVideoHeight());
+        dto.put("durationSeconds", v.getDurationSeconds());
+        dto.put("seriesTitle", v.getSeriesTitle() == null ? "" : v.getSeriesTitle());
+        dto.put("seasonNumber", v.getSeasonNumber());
+        dto.put("episodeNumber", v.getEpisodeNumber());
+        dto.put("releaseYear", v.getReleaseYear());
+        dto.put("watchProgressSeconds", v.getWatchProgressSeconds());
+        dto.put("lastWatchedAt", v.getLastWatchedAt());
+        dto.put("watchlist", v.isWatchlist());
+        dto.put("subtitleCount", v.getSubtitles() == null ? 0 : v.getSubtitles().size());
+        dto.put("audioTrackCount", v.getAudioTracks() == null ? 0 : v.getAudioTracks().size());
+        return dto;
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -90,7 +120,12 @@ public class CloudVideoController {
             @RequestParam(value = "subtitles", required = false) List<MultipartFile> subtitleFiles,
             @RequestParam(defaultValue = "") String title,
             @RequestParam(defaultValue = "") String description,
-            @RequestParam(defaultValue = "Uncategorized") String category) throws Exception {
+            @RequestParam(defaultValue = "Uncategorized") String category,
+            @RequestParam(defaultValue = "") String seriesTitle,
+            @RequestParam(required = false) Integer seasonNumber,
+            @RequestParam(required = false) Integer episodeNumber,
+            @RequestParam(required = false) Integer releaseYear,
+            @RequestParam(defaultValue = "") String posterUrl) throws Exception {
         requireOwner(supplied);
         if (file.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a video file.");
         if (file.getSize() > 5L * 1024 * 1024 * 1024) {
@@ -109,7 +144,8 @@ public class CloudVideoController {
             Files.deleteIfExists(tempUpload);
         }
 
-        return saveVideoRecord(uuid, key, original, type, file.getSize(), title, description, category, thumbnail, subtitleFiles);
+        return saveVideoRecord(uuid, key, original, type, file.getSize(), title, description, category,
+                seriesTitle, seasonNumber, episodeNumber, releaseYear, posterUrl, thumbnail, subtitleFiles);
     }
 
     @PostMapping("/direct-upload/init")
@@ -190,7 +226,12 @@ public class CloudVideoController {
             @RequestParam(value = "subtitles", required = false) List<MultipartFile> subtitleFiles,
             @RequestParam(defaultValue = "") String title,
             @RequestParam(defaultValue = "") String description,
-            @RequestParam(defaultValue = "Uncategorized") String category) throws Exception {
+            @RequestParam(defaultValue = "Uncategorized") String category,
+            @RequestParam(defaultValue = "") String seriesTitle,
+            @RequestParam(required = false) Integer seasonNumber,
+            @RequestParam(required = false) Integer episodeNumber,
+            @RequestParam(required = false) Integer releaseYear,
+            @RequestParam(defaultValue = "") String posterUrl) throws Exception {
         requireOwner(supplied);
         if (objectKey == null || !objectKey.startsWith("videos/") || objectKey.contains("..")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid cloud object key.");
@@ -215,7 +256,8 @@ public class CloudVideoController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Uploaded video object was not found in storage.");
         }
 
-        return saveVideoRecord(uuid, objectKey, original, type, size, title, description, category, thumbnail, subtitleFiles);
+        return saveVideoRecord(uuid, objectKey, original, type, size, title, description, category,
+                seriesTitle, seasonNumber, episodeNumber, releaseYear, posterUrl, thumbnail, subtitleFiles);
     }
 
     @PostMapping("/direct-upload/abort")
@@ -236,6 +278,225 @@ public class CloudVideoController {
         return Map.of("aborted", true);
     }
 
+    @PostMapping(value = "/{id}/update", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String, Object> updateVideoMetadata(
+            @PathVariable String id,
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestParam(defaultValue = "") String title,
+            @RequestParam(defaultValue = "") String description,
+            @RequestParam(defaultValue = "Uncategorized") String category,
+            @RequestParam(defaultValue = "") String seriesTitle,
+            @RequestParam(required = false) Integer seasonNumber,
+            @RequestParam(required = false) Integer episodeNumber,
+            @RequestParam(required = false) Integer releaseYear,
+            @RequestParam(defaultValue = "") String posterUrl,
+            @RequestParam(defaultValue = "false") boolean clearPoster,
+            @RequestParam(value = "thumbnail", required = false) MultipartFile thumbnail) throws Exception {
+        requireOwner(supplied);
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+
+        String cleanTitle = title == null ? "" : title.trim();
+        if (!cleanTitle.isEmpty()) {
+            v.setTitle(cleanTitle);
+        }
+        v.setDescription(description == null ? "" : description.trim());
+        v.setCategory((category == null || category.isBlank()) ? "Uncategorized" : category.trim());
+        v.setSeriesTitle(seriesTitle == null ? "" : seriesTitle.trim());
+        v.setSeasonNumber(seasonNumber != null && seasonNumber > 0 ? seasonNumber : null);
+        v.setEpisodeNumber(episodeNumber != null && episodeNumber > 0 ? episodeNumber : null);
+        v.setReleaseYear(releaseYear != null && releaseYear >= 1900 && releaseYear <= 2100 ? releaseYear : null);
+
+        if (thumbnail != null && !thumbnail.isEmpty()) {
+            if (thumbnail.getSize() > 5L * 1024 * 1024) {
+                throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Poster image is limited to 5 MB.");
+            }
+            String oldThumbKey = v.getThumbnailKey();
+            String newThumbKey = "thumbnails/" + v.getId() + "-" + System.currentTimeMillis() + ".jpg";
+            storage.uploadBytes(newThumbKey, thumbnail.getBytes(),
+                    thumbnail.getContentType() == null || thumbnail.getContentType().isBlank() ? "image/jpeg" : thumbnail.getContentType());
+            v.setThumbnailKey(newThumbKey);
+            v.setPosterUrl("");
+            if (oldThumbKey != null && !oldThumbKey.isBlank() && !oldThumbKey.equals(newThumbKey)) {
+                storage.delete(oldThumbKey);
+            }
+        } else if (clearPoster) {
+            v.setPosterUrl("");
+        } else if (posterUrl != null && !posterUrl.isBlank()) {
+            String trimmedUrl = posterUrl.trim();
+            if (!trimmedUrl.startsWith("https://")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Poster URL must start with https://");
+            }
+            String oldThumbKey = v.getThumbnailKey();
+            v.setPosterUrl(trimmedUrl);
+            v.setThumbnailKey(null);
+            if (oldThumbKey != null && !oldThumbKey.isBlank()) {
+                storage.delete(oldThumbKey);
+            }
+        }
+
+        return toVideoDto(repository.save(v));
+    }
+
+    @PostMapping("/{id}/progress")
+    public Map<String, Object> saveProgress(
+            @PathVariable String id,
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestBody Map<String, Object> body) {
+        requireOwner(supplied);
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        double progressSeconds = 0.0;
+        double durationSeconds = 0.0;
+        if (body != null && body.get("progressSeconds") instanceof Number n) {
+            progressSeconds = Math.max(0.0, n.doubleValue());
+        }
+        if (body != null && body.get("durationSeconds") instanceof Number n) {
+            durationSeconds = Math.max(0.0, n.doubleValue());
+        }
+        v.setWatchProgressSeconds(progressSeconds);
+        v.setLastWatchedAt(progressSeconds > 0 ? Instant.now() : null);
+        if (v.getDurationSeconds() <= 0 && durationSeconds > 0) {
+            v.setDurationSeconds(durationSeconds);
+        }
+        repository.save(v);
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("id", "cloud:" + v.getId());
+        res.put("watchProgressSeconds", v.getWatchProgressSeconds());
+        res.put("lastWatchedAt", v.getLastWatchedAt());
+        return res;
+    }
+
+    @PostMapping("/{id}/watchlist")
+    public Map<String, Object> toggleWatchlist(
+            @PathVariable String id,
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestBody(required = false) Map<String, Object> body) {
+        requireOwner(supplied);
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        boolean next = body != null && body.get("watchlist") instanceof Boolean b ? b : !v.isWatchlist();
+        v.setWatchlist(next);
+        repository.save(v);
+        return Map.of("id", "cloud:" + v.getId(), "watchlist", v.isWatchlist());
+    }
+
+    @GetMapping("/metadata/search")
+    public List<Map<String, Object>> searchOnlineMetadata(
+            @RequestHeader(value = "X-MediaVault-Admin-Key", required = false) String supplied,
+            @RequestParam String query,
+            @RequestParam(defaultValue = "all") String type) {
+        requireOwner(supplied);
+        String q = query == null ? "" : query.trim();
+        if (q.length() < 2) return List.of();
+
+        List<Map<String, Object>> results = new ArrayList<>();
+        if (!tmdbApiKey.isEmpty()) {
+            try {
+                String encoded = URLEncoder.encode(q, StandardCharsets.UTF_8);
+                String tmdbUrl = "https://api.themoviedb.org/3/search/multi?api_key="
+                        + URLEncoder.encode(tmdbApiKey, StandardCharsets.UTF_8)
+                        + "&query=" + encoded + "&include_adult=false";
+                HttpRequest req = HttpRequest.newBuilder(URI.create(tmdbUrl)).timeout(Duration.ofSeconds(8)).GET().build();
+                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 200) {
+                    JsonNode root = objectMapper.readTree(resp.body());
+                    for (JsonNode item : root.path("results")) {
+                        String mediaType = item.path("media_type").asText("");
+                        if (!"movie".equals(mediaType) && !"tv".equals(mediaType)) continue;
+                        if ("movie".equals(type) && !"movie".equals(mediaType)) continue;
+                        if ("series".equals(type) && !"tv".equals(mediaType)) continue;
+                        String title = "tv".equals(mediaType) ? item.path("name").asText("") : item.path("title").asText("");
+                        String dateStr = "tv".equals(mediaType) ? item.path("first_air_date").asText("") : item.path("release_date").asText("");
+                        Integer year = parseYear(dateStr);
+                        String posterPath = item.path("poster_path").asText("");
+                        String poster = posterPath.isEmpty() ? "" : "https://image.tmdb.org/t/p/w500" + posterPath;
+                        Map<String, Object> entry = new LinkedHashMap<>();
+                        entry.put("title", title);
+                        entry.put("releaseYear", year);
+                        entry.put("category", "tv".equals(mediaType) ? "Series" : "Movies");
+                        entry.put("description", item.path("overview").asText(""));
+                        entry.put("posterUrl", poster);
+                        entry.put("source", "TMDB");
+                        results.add(entry);
+                        if (results.size() >= 8) break;
+                    }
+                    if (!results.isEmpty()) return results;
+                }
+            } catch (Exception ignored) {
+                // Fall back to keyless lookup below
+            }
+        }
+
+        String encoded = URLEncoder.encode(q, StandardCharsets.UTF_8);
+        if (!"series".equalsIgnoreCase(type)) {
+            try {
+                String itunesUrl = "https://itunes.apple.com/search?term=" + encoded + "&media=movie&entity=movie&limit=6";
+                HttpRequest req = HttpRequest.newBuilder(URI.create(itunesUrl)).timeout(Duration.ofSeconds(8)).GET().build();
+                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 200) {
+                    JsonNode root = objectMapper.readTree(resp.body());
+                    for (JsonNode item : root.path("results")) {
+                        String title = item.path("trackName").asText("");
+                        if (title.isEmpty()) continue;
+                        Integer year = parseYear(item.path("releaseDate").asText(""));
+                        String art = item.path("artworkUrl100").asText("").replace("100x100bb", "600x900bb");
+                        String desc = item.path("longDescription").asText(item.path("shortDescription").asText(""));
+                        Map<String, Object> entry = new LinkedHashMap<>();
+                        entry.put("title", title);
+                        entry.put("releaseYear", year);
+                        entry.put("category", "Movies");
+                        entry.put("description", desc);
+                        entry.put("posterUrl", art);
+                        entry.put("source", "iTunes");
+                        results.add(entry);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        if (!"movie".equalsIgnoreCase(type)) {
+            try {
+                String tvMazeUrl = "https://api.tvmaze.com/search/shows?q=" + encoded;
+                HttpRequest req = HttpRequest.newBuilder(URI.create(tvMazeUrl)).timeout(Duration.ofSeconds(8)).GET().build();
+                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 200) {
+                    JsonNode root = objectMapper.readTree(resp.body());
+                    int count = 0;
+                    for (JsonNode row : root) {
+                        JsonNode show = row.path("show");
+                        String title = show.path("name").asText("");
+                        if (title.isEmpty()) continue;
+                        Integer year = parseYear(show.path("premiered").asText(""));
+                        String poster = show.path("image").path("original").asText(show.path("image").path("medium").asText(""));
+                        String summary = show.path("summary").asText("")
+                                .replaceAll("<[^>]+>", " ")
+                                .replaceAll("\\s+", " ")
+                                .trim();
+                        Map<String, Object> entry = new LinkedHashMap<>();
+                        entry.put("title", title);
+                        entry.put("releaseYear", year);
+                        entry.put("category", "Series");
+                        entry.put("description", summary);
+                        entry.put("posterUrl", poster);
+                        entry.put("source", "TVMaze");
+                        results.add(entry);
+                        if (++count >= 5) break;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        return results;
+    }
+
+    private Integer parseYear(String dateStr) {
+        if (dateStr == null || dateStr.length() < 4) return null;
+        try {
+            int y = Integer.parseInt(dateStr.substring(0, 4));
+            return (y >= 1900 && y <= 2100) ? y : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private ResponseEntity<?> saveVideoRecord(
             String uuid,
             String key,
@@ -245,6 +506,11 @@ public class CloudVideoController {
             String title,
             String description,
             String category,
+            String seriesTitle,
+            Integer seasonNumber,
+            Integer episodeNumber,
+            Integer releaseYear,
+            String posterUrl,
             MultipartFile thumbnail,
             List<MultipartFile> subtitleFiles) throws Exception {
         String thumbKey = null;
@@ -283,9 +549,16 @@ public class CloudVideoController {
         v.setOriginalFilename(original);
         v.setObjectKey(key);
         v.setThumbnailKey(thumbKey);
+        if (thumbKey == null && posterUrl != null && posterUrl.trim().startsWith("https://")) {
+            v.setPosterUrl(posterUrl.trim());
+        }
         v.setContentType(type);
         v.setSize(size);
         v.setCategory(category);
+        v.setSeriesTitle(seriesTitle == null ? "" : seriesTitle.trim());
+        v.setSeasonNumber(seasonNumber != null && seasonNumber > 0 ? seasonNumber : null);
+        v.setEpisodeNumber(episodeNumber != null && episodeNumber > 0 ? episodeNumber : null);
+        v.setReleaseYear(releaseYear != null && releaseYear >= 1900 && releaseYear <= 2100 ? releaseYear : null);
         v.setAddedAt(Instant.now());
         v.setSubtitles(uploadedSubs);
 
@@ -362,6 +635,12 @@ public class CloudVideoController {
         if (v.getThumbnailKey() != null && !v.getThumbnailKey().isBlank()) {
             return ResponseEntity.status(HttpStatus.FOUND)
                     .location(URI.create(storage.signedPlaybackUrl(v.getThumbnailKey(), "image/jpeg")))
+                    .cacheControl(CacheControl.maxAge(15, TimeUnit.MINUTES).cachePublic())
+                    .build();
+        }
+        if (v.getPosterUrl() != null && !v.getPosterUrl().isBlank()) {
+            return ResponseEntity.status(HttpStatus.FOUND)
+                    .location(URI.create(v.getPosterUrl()))
                     .cacheControl(CacheControl.maxAge(15, TimeUnit.MINUTES).cachePublic())
                     .build();
         }

@@ -22,6 +22,14 @@ public class CloudVideo {
     private int videoWidth;
     private int videoHeight;
     private double durationSeconds;
+    private String seriesTitle;
+    private Integer seasonNumber;
+    private Integer episodeNumber;
+    private Integer releaseYear;
+    private String posterUrl;
+    private double watchProgressSeconds;
+    private Instant lastWatchedAt;
+    private boolean watchlist;
     private List<SubtitleTrack> subtitles = new ArrayList<>();
     private List<AudioTrack> audioTracks = new ArrayList<>();
 
@@ -40,6 +48,14 @@ public class CloudVideo {
     public int getVideoWidth(){return videoWidth;} public void setVideoWidth(int v){videoWidth=v;}
     public int getVideoHeight(){return videoHeight;} public void setVideoHeight(int v){videoHeight=v;}
     public double getDurationSeconds(){return durationSeconds;} public void setDurationSeconds(double v){durationSeconds=v;}
+    public String getSeriesTitle(){return seriesTitle;} public void setSeriesTitle(String v){seriesTitle=v;}
+    public Integer getSeasonNumber(){return seasonNumber;} public void setSeasonNumber(Integer v){seasonNumber=v;}
+    public Integer getEpisodeNumber(){return episodeNumber;} public void setEpisodeNumber(Integer v){episodeNumber=v;}
+    public Integer getReleaseYear(){return releaseYear;} public void setReleaseYear(Integer v){releaseYear=v;}
+    public String getPosterUrl(){return posterUrl;} public void setPosterUrl(String v){posterUrl=v;}
+    public double getWatchProgressSeconds(){return watchProgressSeconds;} public void setWatchProgressSeconds(double v){watchProgressSeconds=v;}
+    public Instant getLastWatchedAt(){return lastWatchedAt;} public void setLastWatchedAt(Instant v){lastWatchedAt=v;}
+    public boolean isWatchlist(){return watchlist;} public void setWatchlist(boolean v){watchlist=v;}
     public List<SubtitleTrack> getSubtitles(){return subtitles;} public void setSubtitles(List<SubtitleTrack> v){subtitles=v==null?new ArrayList<>():v;}
     public List<AudioTrack> getAudioTracks(){return audioTracks;} public void setAudioTracks(List<AudioTrack> v){audioTracks=v==null?new ArrayList<>():v;}
 

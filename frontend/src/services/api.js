@@ -207,6 +207,11 @@ export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnai
   form.append("title", metadata.title || file.name);
   form.append("description", metadata.description || "");
   form.append("category", metadata.category || "Uncategorized");
+  if (metadata.seriesTitle) form.append("seriesTitle", metadata.seriesTitle);
+  if (metadata.seasonNumber) form.append("seasonNumber", String(metadata.seasonNumber));
+  if (metadata.episodeNumber) form.append("episodeNumber", String(metadata.episodeNumber));
+  if (metadata.releaseYear) form.append("releaseYear", String(metadata.releaseYear));
+  if (metadata.posterUrl) form.append("posterUrl", metadata.posterUrl);
 
   const completed = (await cloudApi.post("/api/videos/direct-upload/complete", form, {
     ...adminConfig,
@@ -241,6 +246,48 @@ export const getCloudStorageInfo = async () => {
 };
 export const updateCloudStorageQuota = async (quotaGb) => {
   return (await cloudApi.post("/api/videos/storage/quota", { quotaGb }, getAdminConfig())).data;
+};
+export const updateCloudVideoMetadata = async (id, payload = {}) => {
+  if (!isCloudId(id)) {
+    throw new Error("Editing metadata is supported for cloud videos.");
+  }
+  const form = new FormData();
+  form.append("title", payload.title || "");
+  form.append("description", payload.description || "");
+  form.append("category", payload.category || "Uncategorized");
+  form.append("seriesTitle", payload.seriesTitle || "");
+  if (payload.seasonNumber) form.append("seasonNumber", String(payload.seasonNumber));
+  if (payload.episodeNumber) form.append("episodeNumber", String(payload.episodeNumber));
+  if (payload.releaseYear) form.append("releaseYear", String(payload.releaseYear));
+  if (payload.posterUrl) form.append("posterUrl", payload.posterUrl);
+  if (payload.clearPoster) form.append("clearPoster", "true");
+  if (payload.thumbnailFile) form.append("thumbnail", payload.thumbnailFile);
+  return (await cloudApi.post(`/api/videos/${rawId(id)}/update`, form, {
+    ...getAdminConfig(),
+    timeout: 60000,
+  })).data;
+};
+export const saveCloudWatchProgress = async (id, progressSeconds, durationSeconds = 0) => {
+  if (!isCloudId(id)) return null;
+  const key = (localStorage.getItem("mediavault_admin_key") || "").trim();
+  if (!key) return null;
+  return (await cloudApi.post(
+    `/api/videos/${rawId(id)}/progress`,
+    { progressSeconds: Math.max(0, Math.floor(progressSeconds || 0)), durationSeconds: Math.max(0, Math.floor(durationSeconds || 0)) },
+    { headers: { "X-MediaVault-Admin-Key": key }, timeout: 10000 }
+  )).data;
+};
+export const toggleCloudWatchlist = async (id, watchlist) => {
+  if (!isCloudId(id)) return null;
+  return (await cloudApi.post(
+    `/api/videos/${rawId(id)}/watchlist`,
+    { watchlist: Boolean(watchlist) },
+    getAdminConfig()
+  )).data;
+};
+export const searchOnlineMetadata = async (query, type = "all") => {
+  const params = new URLSearchParams({ query: String(query || ""), type: String(type || "all") });
+  return (await cloudApi.get(`/api/videos/metadata/search?${params.toString()}`, getAdminConfig())).data;
 };
 export const getAllFolders = async () => (await api.get("/folders", getAdminConfig())).data;
 export const registerFolder = async (path) => (await api.post("/folders", { path }, getAdminConfig())).data;
