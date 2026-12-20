@@ -1059,7 +1059,7 @@
     top: 0;
     width: 100%;
     height: auto;
-    padding: 10px 14px;
+    padding: 8px 14px;
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
     z-index: 50;
@@ -1089,6 +1089,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    margin-left: auto;
     min-height: 34px;
     padding: 6px 12px;
     border-radius: 999px;
@@ -1142,7 +1143,7 @@
   }
 
   .sidebar nav {
-    margin-top: 10px;
+    margin-top: 6px;
   }
 
   .sidebar.is-watching nav {
