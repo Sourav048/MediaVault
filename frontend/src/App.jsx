@@ -2546,6 +2546,8 @@ function App() {
   }, [location.pathname]);
 
   const isWatching = location.pathname.startsWith("/watch/");
+  const isMenuRouteActive =
+    location.pathname === "/recently-added" || location.pathname === "/manage-library";
 
   return (
     <div className="app">
@@ -2557,7 +2559,11 @@ function App() {
         />
       )}
 
-      <aside className={`sidebar ${mobileMenuOpen ? "is-mobile-open" : ""}`}>
+      <aside
+        className={`sidebar ${mobileMenuOpen ? "is-mobile-open" : ""} ${
+          isWatching ? "is-watching" : ""
+        }`}
+      >
         <div className="sidebar-top-row">
           <Link to="/" className="logo" onClick={() => setMobileMenuPath(null)}>
             <span className="logo-icon">M</span>
@@ -2566,12 +2572,23 @@ function App() {
             </span>
           </Link>
 
+          <NavLink
+            to="/my-list"
+            className="mobile-watchlist-link"
+            onClick={() => setMobileMenuPath(null)}
+          >
+            <UiIcon name="bookmark" size={15} />
+            <span>My List</span>
+          </NavLink>
+
           <button
             type="button"
-            className={`mobile-menu-btn ${mobileMenuOpen ? "is-open" : ""}`}
+            className={`mobile-menu-btn ${mobileMenuOpen ? "is-open" : ""} ${
+              isMenuRouteActive ? "is-route-active" : ""
+            }`}
             aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
             aria-expanded={mobileMenuOpen}
-            aria-controls="primary-nav"
+            aria-controls="mobile-secondary-nav"
             onClick={() =>
               setMobileMenuPath((curr) =>
                 curr === location.pathname ? null : location.pathname
@@ -2579,42 +2596,45 @@ function App() {
             }
           >
             <UiIcon name={mobileMenuOpen ? "close" : "menu"} size={18} />
-            <span>{mobileMenuOpen ? "Close" : "Menu"}</span>
           </button>
         </div>
 
         <div className="nav-label">DISCOVER</div>
 
-        <nav id="primary-nav" onClick={() => setMobileMenuPath(null)}>
-          <NavLink to="/" end>
-            <UiIcon name="home" size={17} />
-            <span>Home</span>
-          </NavLink>
+        <nav className="sidebar-nav" onClick={() => setMobileMenuPath(null)}>
+          <div className="sidebar-nav-primary">
+            <NavLink to="/" end>
+              <UiIcon name="home" size={17} />
+              <span>Home</span>
+            </NavLink>
 
-          <NavLink to="/movies">
-            <UiIcon name="film" size={17} />
-            <span>Movies</span>
-          </NavLink>
+            <NavLink to="/movies">
+              <UiIcon name="film" size={17} />
+              <span>Movies</span>
+            </NavLink>
 
-          <NavLink to="/series">
-            <UiIcon name="tv" size={17} />
-            <span>Series</span>
-          </NavLink>
+            <NavLink to="/series">
+              <UiIcon name="tv" size={17} />
+              <span>Series</span>
+            </NavLink>
+          </div>
 
-          <NavLink to="/my-list">
+          <NavLink to="/my-list" className="desktop-watchlist-link">
             <UiIcon name="bookmark" size={17} />
             <span>My List</span>
           </NavLink>
 
-          <NavLink to="/recently-added">
-            <UiIcon name="clock" size={17} />
-            <span>Recently Added</span>
-          </NavLink>
+          <div id="mobile-secondary-nav" className="sidebar-nav-secondary">
+            <NavLink to="/recently-added">
+              <UiIcon name="clock" size={17} />
+              <span>Recently Added</span>
+            </NavLink>
 
-          <NavLink to="/manage-library">
-            <UiIcon name="folder" size={17} />
-            <span>Manage Library</span>
-          </NavLink>
+            <NavLink to="/manage-library">
+              <UiIcon name="folder" size={17} />
+              <span>Manage Library</span>
+            </NavLink>
+          </div>
         </nav>
 
         <div className="sidebar-bottom">
