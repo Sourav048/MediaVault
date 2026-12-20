@@ -3,6 +3,8 @@ package com.mediavault.dto;
 import com.mediavault.model.Video;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 
 public record PublicVideoDto(
         String id,
@@ -26,7 +28,9 @@ public record PublicVideoDto(
         Integer releaseYear,
         double watchProgressSeconds,
         Instant lastWatchedAt,
-        boolean watchlist
+        boolean watchlist,
+        int subtitleCount,
+        List<Map<String, Object>> subtitles
 ) {
     public static PublicVideoDto from(Video video) {
         String poster = video.getPosterUrl() == null ? "" : video.getPosterUrl();
@@ -34,8 +38,19 @@ public record PublicVideoDto(
         if ((video.getCustomThumbnailPath() == null || video.getCustomThumbnailPath().isBlank()) && !poster.isBlank()) {
             thumb = poster;
         }
+        String videoId = video.getId();
+        List<Map<String, Object>> subtitlePayload = video.getSubtitles() == null
+                ? List.of()
+                : video.getSubtitles().stream()
+                        .map(s -> Map.<String, Object>of(
+                                "id", s.getId(),
+                                "label", (s.getLabel() == null || s.getLabel().isBlank()) ? "Subtitles" : s.getLabel(),
+                                "language", s.getLanguage() == null ? "und" : s.getLanguage(),
+                                "url", "/api/videos/" + videoId + "/subtitles/" + s.getId()
+                        ))
+                        .toList();
         return new PublicVideoDto(
-                video.getId(),
+                videoId,
                 video.getTitle(),
                 video.getDescription() == null ? "" : video.getDescription(),
                 video.getOriginalFilename(),
@@ -56,7 +71,9 @@ public record PublicVideoDto(
                 video.getReleaseYear(),
                 video.getWatchProgressSeconds(),
                 video.getLastWatchedAt(),
-                video.isWatchlist()
+                video.isWatchlist(),
+                subtitlePayload.size(),
+                subtitlePayload
         );
     }
 }

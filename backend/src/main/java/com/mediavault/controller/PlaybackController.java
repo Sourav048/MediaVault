@@ -62,6 +62,17 @@ public class PlaybackController {
             response.put("videoWidth", v.getVideoWidth());
             response.put("videoHeight", v.getVideoHeight());
             response.put("durationSeconds", v.getDurationSeconds());
+            var subtitlePayload = v.getSubtitles() == null
+                    ? java.util.List.<Map<String, Object>>of()
+                    : v.getSubtitles().stream()
+                            .map(s -> Map.<String, Object>of(
+                                    "id", s.getId(),
+                                    "label", (s.getLabel() == null || s.getLabel().isBlank()) ? "Subtitles" : s.getLabel(),
+                                    "language", s.getLanguage() == null ? "und" : s.getLanguage(),
+                                    "url", "/api/videos/" + id + "/subtitles/" + s.getId()
+                            ))
+                            .toList();
+            response.put("subtitles", subtitlePayload);
         });
 
         String action = compatibility.getRecommendedAction();

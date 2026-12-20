@@ -111,7 +111,18 @@ public class CloudVideoController {
         dto.put("watchProgressSeconds", v.getWatchProgressSeconds());
         dto.put("lastWatchedAt", v.getLastWatchedAt());
         dto.put("watchlist", v.isWatchlist());
-        dto.put("subtitleCount", v.getSubtitles() == null ? 0 : v.getSubtitles().size());
+        List<Map<String, Object>> subtitlePayload = v.getSubtitles() == null
+                ? List.of()
+                : v.getSubtitles().stream()
+                        .map(s -> Map.<String, Object>of(
+                                "id", s.getId(),
+                                "label", (s.getLabel() == null || s.getLabel().isBlank()) ? "Subtitles" : s.getLabel(),
+                                "language", s.getLanguage() == null ? "und" : s.getLanguage(),
+                                "url", "/api/videos/" + v.getId() + "/subtitles/" + s.getId()
+                        ))
+                        .toList();
+        dto.put("subtitleCount", subtitlePayload.size());
+        dto.put("subtitles", subtitlePayload);
         dto.put("audioTrackCount", v.getAudioTracks() == null ? 0 : v.getAudioTracks().size());
         return dto;
     }
@@ -849,6 +860,20 @@ public class CloudVideoController {
                 "language", finalLang,
                 "url", "/api/videos/" + v.getId() + "/subtitles/" + subId
         ));
+    }
+
+    @GetMapping("/{id}/subtitles")
+    public List<Map<String, Object>> getSubtitles(@PathVariable String id) {
+        CloudVideo v = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (v.getSubtitles() == null) return List.of();
+        return v.getSubtitles().stream()
+                .map(s -> Map.<String, Object>of(
+                        "id", s.getId(),
+                        "label", (s.getLabel() == null || s.getLabel().isBlank()) ? "Subtitles" : s.getLabel(),
+                        "language", s.getLanguage() == null ? "und" : s.getLanguage(),
+                        "url", "/api/videos/" + v.getId() + "/subtitles/" + s.getId()
+                ))
+                .toList();
     }
 
     @GetMapping("/{id}/subtitles/{subId}")

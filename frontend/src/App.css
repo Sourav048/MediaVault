@@ -2515,6 +2515,41 @@
   gap: 6px;
 }
 
+.edit-subtitles-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #2b283c;
+  border-radius: 10px;
+  background: #171624;
+}
+
+.edit-subtitle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.edit-subtitle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid #2f2b42;
+  border-radius: 8px;
+  background: #11111a;
+  font-size: 13px;
+  color: #e9e4f5;
+}
+
+.edit-subtitle-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 720px) {
   .edit-modal-grid,
   .edit-series-grid,

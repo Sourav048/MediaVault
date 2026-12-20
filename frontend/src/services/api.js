@@ -12,6 +12,14 @@ export const resolveCloudUrl = (url) => {
   return cloudBase ? `${cloudBase}${url.startsWith("/") ? "" : "/"}${url}` : url;
 };
 
+export const resolveMediaUrl = (url, videoId) => {
+  if (!url) return "";
+  if (/^https?:\/\//i.test(url) || url.startsWith("blob:")) return url;
+  if (isCloudId(videoId)) return resolveCloudUrl(url);
+  const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+  return apiBase ? `${apiBase}${url.startsWith("/") ? "" : "/"}${url}` : url;
+};
+
 const getAdminConfig = () => {
   const key = (localStorage.getItem("mediavault_admin_key") || "").trim();
   if (!key) throw new Error("Owner access required.");
@@ -224,20 +232,30 @@ export const uploadCloudVideo = async (file, metadata = {}, onProgress, thumbnai
   return completed;
 };
 
-export const uploadVideoSubtitle = async (id, file, label = "", language = "und") => {
-  if (!isCloudId(id)) {
-    throw new Error("Uploading subtitles is supported for cloud videos.");
+export const getVideoSubtitles = async (id) => {
+  if (isCloudId(id)) {
+    return (await cloudApi.get(`/api/videos/${rawId(id)}/subtitles`)).data;
   }
+  return (await api.get(`/videos/${id}/subtitles`)).data;
+};
+
+export const uploadVideoSubtitle = async (id, file, label = "", language = "und") => {
   const form = new FormData();
   form.append("file", file);
   if (label) form.append("label", label);
   if (language) form.append("language", language);
-  return (await cloudApi.post(`/api/videos/${rawId(id)}/subtitles`, form, getAdminConfig())).data;
+  if (isCloudId(id)) {
+    return (await cloudApi.post(`/api/videos/${rawId(id)}/subtitles`, form, getAdminConfig())).data;
+  }
+  return (await api.post(`/videos/${id}/subtitles`, form, getAdminConfig())).data;
 };
 
 export const deleteVideoSubtitle = async (id, subId) => {
-  if (!isCloudId(id)) return;
-  await cloudApi.delete(`/api/videos/${rawId(id)}/subtitles/${subId}`, getAdminConfig());
+  if (isCloudId(id)) {
+    await cloudApi.delete(`/api/videos/${rawId(id)}/subtitles/${subId}`, getAdminConfig());
+    return;
+  }
+  await api.delete(`/videos/${id}/subtitles/${subId}`, getAdminConfig());
 };
 
 export const deleteVideo = async (id) => {

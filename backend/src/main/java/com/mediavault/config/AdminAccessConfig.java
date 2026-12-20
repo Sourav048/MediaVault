@@ -31,16 +31,16 @@ public class AdminAccessConfig implements WebMvcConfigurer {
                         "/api/videos/*/watchlist"
                 );
 
-        registry.addInterceptor(new DeleteVideoInterceptor(adminKeyInterceptor))
+        registry.addInterceptor(new MutatingVideoInterceptor(adminKeyInterceptor))
                 .addPathPatterns("/api/videos/**");
     }
 
-    private static class DeleteVideoInterceptor
+    private static class MutatingVideoInterceptor
             implements org.springframework.web.servlet.HandlerInterceptor {
 
         private final AdminKeyInterceptor delegate;
 
-        private DeleteVideoInterceptor(AdminKeyInterceptor delegate) {
+        private MutatingVideoInterceptor(AdminKeyInterceptor delegate) {
             this.delegate = delegate;
         }
 
@@ -52,6 +52,12 @@ public class AdminAccessConfig implements WebMvcConfigurer {
         ) throws Exception {
 
             if (HttpMethod.DELETE.matches(request.getMethod())) {
+                return delegate.preHandle(request, response, handler);
+            }
+
+            if (HttpMethod.POST.matches(request.getMethod())
+                    && request.getRequestURI() != null
+                    && request.getRequestURI().endsWith("/subtitles")) {
                 return delegate.preHandle(request, response, handler);
             }
 

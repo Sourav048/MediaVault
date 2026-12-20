@@ -4,6 +4,8 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 @Document(collection = "videos")
 public class Video {
@@ -33,6 +35,46 @@ public class Video {
     private Instant lastWatchedAt;
     private boolean watchlist;
     private boolean metadataEdited;
+    private List<SubtitleTrack> subtitles = new ArrayList<>();
+
+    public static class SubtitleTrack {
+        private String id;
+        private String label;
+        private String language;
+        private String filePath;
+
+        public String getId() {
+            return id;
+        }
+
+        public void setId(String id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(String label) {
+            this.label = label;
+        }
+
+        public String getLanguage() {
+            return language;
+        }
+
+        public void setLanguage(String language) {
+            this.language = language;
+        }
+
+        public String getFilePath() {
+            return filePath;
+        }
+
+        public void setFilePath(String filePath) {
+            this.filePath = filePath;
+        }
+    }
 
     public Video() {
     }
@@ -219,5 +261,13 @@ public class Video {
 
     public void setMetadataEdited(boolean metadataEdited) {
         this.metadataEdited = metadataEdited;
+    }
+
+    public List<SubtitleTrack> getSubtitles() {
+        return subtitles;
+    }
+
+    public void setSubtitles(List<SubtitleTrack> subtitles) {
+        this.subtitles = subtitles == null ? new ArrayList<>() : subtitles;
     }
 }

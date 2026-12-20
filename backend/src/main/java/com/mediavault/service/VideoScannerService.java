@@ -16,9 +16,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -30,6 +33,7 @@ public class VideoScannerService {
 
     private final MediaFolderRepository folderRepository;
     private final VideoRepository videoRepository;
+    private final MetadataLookupService metadataLookupService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Value("${mediavault.ffprobe-path:ffprobe}")
@@ -53,10 +57,12 @@ public class VideoScannerService {
 
     public VideoScannerService(
             MediaFolderRepository folderRepository,
-            VideoRepository videoRepository) {
+            VideoRepository videoRepository,
+            MetadataLookupService metadataLookupService) {
 
         this.folderRepository = folderRepository;
         this.videoRepository = videoRepository;
+        this.metadataLookupService = metadataLookupService;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -84,6 +90,7 @@ public class VideoScannerService {
 
         Set<String> discoveredFiles = new HashSet<>();
         List<Path> successfullyScannedRoots = new java.util.ArrayList<>();
+        Map<String, Optional<Map<String, Object>>> lookupCache = new HashMap<>();
 
         var folders = folderRepository.findAll();
 
@@ -120,7 +127,7 @@ public class VideoScannerService {
                             normalized.toString().toLowerCase(Locale.ROOT)
                     );
 
-                    saveVideoMetadata(normalized, folder.getName());
+                    saveVideoMetadata(normalized, folder.getName(), lookupCache);
                 }
 
             } catch (IOException | java.io.UncheckedIOException e) {
@@ -184,7 +191,10 @@ public class VideoScannerService {
         System.out.println("Removed stale records: " + removed);
     }
 
-    private void saveVideoMetadata(Path videoPath, String folderCategory) {
+    private void saveVideoMetadata(
+            Path videoPath,
+            String folderCategory,
+            Map<String, Optional<Map<String, Object>>> lookupCache) {
 
         try {
 
@@ -211,6 +221,36 @@ public class VideoScannerService {
                         ? folderCategory.trim()
                         : parsed.category();
                 video.setCategory(resolvedCategory);
+
+                if (video.getPosterUrl() == null || video.getPosterUrl().isBlank()) {
+                    boolean isSeries = "Series".equalsIgnoreCase(resolvedCategory)
+                            || (parsed.seriesTitle() != null && !parsed.seriesTitle().isBlank());
+                    String lookupQuery = (parsed.seriesTitle() != null && !parsed.seriesTitle().isBlank())
+                            ? parsed.seriesTitle()
+                            : parsed.title();
+                    String lookupType = isSeries ? "series" : "movie";
+                    String cacheKey = lookupType + "::" + lookupQuery.toLowerCase(Locale.ROOT) + "::" + parsed.releaseYear();
+                    Optional<Map<String, Object>> match = lookupCache.computeIfAbsent(
+                            cacheKey,
+                            k -> metadataLookupService.findBestMatch(lookupQuery, lookupType, parsed.releaseYear())
+                    );
+                    if (match.isPresent()) {
+                        Map<String, Object> info = match.get();
+                        String poster = String.valueOf(info.getOrDefault("posterUrl", ""));
+                        if (poster.startsWith("https://")) {
+                            video.setPosterUrl(poster);
+                        }
+                        if (video.getDescription() == null || video.getDescription().isBlank()) {
+                            String desc = String.valueOf(info.getOrDefault("description", ""));
+                            if (!desc.isBlank()) {
+                                video.setDescription(desc);
+                            }
+                        }
+                        if (video.getReleaseYear() == null && info.get("releaseYear") instanceof Integer y) {
+                            video.setReleaseYear(y);
+                        }
+                    }
+                }
             } else if (video.getCategory() == null || video.getCategory().isBlank()) {
                 video.setCategory((folderCategory != null && !folderCategory.isBlank())
                         ? folderCategory.trim()

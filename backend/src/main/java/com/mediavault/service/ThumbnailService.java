@@ -59,13 +59,23 @@ public class ThumbnailService {
                 return Optional.of(thumbnailPath);
             }
 
+            double dur = video.getDurationSeconds();
+            String seekTimestamp = "00:00:02";
+            if (dur > 20.0) {
+                long seekSec = Math.min(90L, Math.max(5L, Math.round(dur * 0.1)));
+                long hh = seekSec / 3600;
+                long mm = (seekSec % 3600) / 60;
+                long ss = seekSec % 60;
+                seekTimestamp = String.format("%02d:%02d:%02d", hh, mm, ss);
+            }
+
             ProcessBuilder builder = new ProcessBuilder(
                     ffmpegPath,
                     "-hide_banner",
                     "-loglevel", "error",
                     "-threads", "1",
                     "-filter_threads", "1",
-                    "-ss", "00:00:02",
+                    "-ss", seekTimestamp,
                     "-i", videoPath.toString(),
                     "-frames:v", "1",
                     "-vf", "scale=480:-2",

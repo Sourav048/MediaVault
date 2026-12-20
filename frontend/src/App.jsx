@@ -18,6 +18,9 @@ import {
   saveCloudWatchProgress,
   toggleCloudWatchlist,
   searchOnlineMetadata,
+  getVideoSubtitles,
+  uploadVideoSubtitle,
+  deleteVideoSubtitle,
 } from "./services/api";
 
 import VideoPlayer from "./pages/VideoPlayer";
@@ -695,8 +698,25 @@ function EditVideoModal({ video, onClose, onSaved, onAuthError }) {
   const [description, setDescription] = useState(video.description || "");
   const [posterUrl, setPosterUrl] = useState(video.posterUrl || "");
   const [thumbnailFile, setThumbnailFile] = useState(null);
+  const [subtitles, setSubtitles] = useState(() =>
+    Array.isArray(video.subtitles) ? video.subtitles : []
+  );
+  const [newSubtitleFiles, setNewSubtitleFiles] = useState([]);
+  const [deletingSubId, setDeletingSubId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    getVideoSubtitles(video.id)
+      .then((list) => {
+        if (active && Array.isArray(list)) {
+          setSubtitles(list);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [video.id]);
 
   const [lookupQuery, setLookupQuery] = useState(() => {
     const parsed = cleanMediaFilename(video.title || video.originalFilename || "");
@@ -755,6 +775,25 @@ function EditVideoModal({ video, onClose, onSaved, onAuthError }) {
     setLookupResults([]);
   };
 
+  const handleDeleteExistingSubtitle = async (subId) => {
+    setDeletingSubId(subId);
+    setError("");
+    try {
+      await deleteVideoSubtitle(video.id, subId);
+      const nextSubs = subtitles.filter((s) => s.id !== subId);
+      setSubtitles(nextSubs);
+      onSaved({ ...video, subtitles: nextSubs, subtitleCount: nextSubs.length });
+    } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Owner key rejected. Please unlock again.");
+        return;
+      }
+      setError(err.response?.data?.message || "Could not remove subtitle.");
+    } finally {
+      setDeletingSubId("");
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!title.trim()) {
@@ -775,7 +814,18 @@ function EditVideoModal({ video, onClose, onSaved, onAuthError }) {
         posterUrl: thumbnailFile ? "" : posterUrl.trim(),
         thumbnailFile,
       });
-      onSaved(updated);
+
+      const uploadedSubs = [];
+      for (const subFile of newSubtitleFiles) {
+        const created = await uploadVideoSubtitle(video.id, subFile);
+        uploadedSubs.push(created);
+      }
+      const mergedSubs = [...subtitles, ...uploadedSubs];
+      onSaved({
+        ...updated,
+        subtitles: mergedSubs,
+        subtitleCount: mergedSubs.length,
+      });
       onClose();
     } catch (err) {
       if (err.response?.status === 401) {
@@ -899,6 +949,40 @@ function EditVideoModal({ video, onClose, onSaved, onAuthError }) {
                 onChange={(e) => setThumbnailFile(e.target.files?.[0] || null)}
               />
             </div>
+          </div>
+
+          <div className="edit-subtitles-box">
+            <label className="upload-label" htmlFor="edit-subtitle-files">Subtitles (.srt / .vtt)</label>
+            {subtitles.length > 0 && (
+              <div className="edit-subtitle-list">
+                {subtitles.map((sub) => (
+                  <div className="edit-subtitle-row" key={sub.id}>
+                    <span>{sub.label || "Subtitles"}</span>
+                    <button
+                      type="button"
+                      className="storage-action-btn"
+                      disabled={saving || deletingSubId === sub.id}
+                      onClick={() => handleDeleteExistingSubtitle(sub.id)}
+                    >
+                      {deletingSubId === sub.id ? "Removing..." : "Remove"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <input
+              id="edit-subtitle-files"
+              type="file"
+              accept=".vtt,.srt,text/vtt,application/x-subrip"
+              multiple
+              disabled={saving}
+              onChange={(e) => setNewSubtitleFiles(Array.from(e.target.files || []))}
+            />
+            {newSubtitleFiles.length > 0 && (
+              <p className="manager-hint">
+                Ready to upload: {newSubtitleFiles.map((f) => f.name).join(", ")}
+              </p>
+            )}
           </div>
 
           {error && <div className="manager-error">{error}</div>}

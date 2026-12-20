@@ -4,6 +4,7 @@ import com.mediavault.dto.PublicVideoDto;
 import com.mediavault.model.LocalSettings;
 import com.mediavault.model.Video;
 import com.mediavault.repository.LocalSettingsRepository;
+import com.mediavault.service.MetadataLookupService;
 import com.mediavault.service.ThumbnailService;
 import com.mediavault.service.VideoService;
 
@@ -19,21 +20,13 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-
 import java.io.IOException;
 import java.net.URI;
-import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -41,40 +34,39 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/videos")
 public class VideoController {
 
     private static final String STORAGE_SETTINGS_ID = "local-storage";
+    private static final Pattern SRT_TIMESTAMP = Pattern.compile("(\\d{2}:\\d{2}:\\d{2}),(\\d{3})");
+    private static final MediaType VTT_MEDIA_TYPE = MediaType.parseMediaType("text/vtt;charset=UTF-8");
 
     private final VideoService videoService;
     private final ThumbnailService thumbnailService;
     private final LocalSettingsRepository settingsRepository;
+    private final MetadataLookupService metadataLookupService;
     private final String allowedRoot;
     private final String thumbnailDirectory;
-    private final String tmdbApiKey;
-    private final ObjectMapper objectMapper = new ObjectMapper();
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(8))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
 
     public VideoController(
             VideoService videoService,
             ThumbnailService thumbnailService,
             LocalSettingsRepository settingsRepository,
+            MetadataLookupService metadataLookupService,
             @Value("${mediavault.allowed-root}") String allowedRoot,
-            @Value("${mediavault.thumbnail-dir}") String thumbnailDirectory,
-            @Value("${TMDB_API_KEY:}") String tmdbApiKey) {
+            @Value("${mediavault.thumbnail-dir}") String thumbnailDirectory) {
 
         this.videoService = videoService;
         this.thumbnailService = thumbnailService;
         this.settingsRepository = settingsRepository;
+        this.metadataLookupService = metadataLookupService;
         this.allowedRoot = allowedRoot;
         this.thumbnailDirectory = thumbnailDirectory;
-        this.tmdbApiKey = tmdbApiKey == null ? "" : tmdbApiKey.trim();
     }
 
     @GetMapping
@@ -164,7 +156,6 @@ public class VideoController {
                 }
             }
         } catch (Exception ignored) {
-            // Fall back to zeroed disk metrics if drive store is unreadable
         }
 
         long driveUsedBytes = Math.max(0L, driveTotalBytes - driveUsableBytes);
@@ -250,11 +241,11 @@ public class VideoController {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid thumbnail path.");
             }
             Files.write(dest, thumbnail.getBytes());
-            deleteCustomThumbnailIfInsideDir(video.getCustomThumbnailPath());
+            deletePathIfInsideThumbDir(video.getCustomThumbnailPath());
             video.setCustomThumbnailPath(dest.toString());
             video.setPosterUrl("");
         } else if (clearPoster) {
-            deleteCustomThumbnailIfInsideDir(video.getCustomThumbnailPath());
+            deletePathIfInsideThumbDir(video.getCustomThumbnailPath());
             video.setCustomThumbnailPath(null);
             video.setPosterUrl("");
         } else if (posterUrl != null && !posterUrl.isBlank()) {
@@ -262,12 +253,126 @@ public class VideoController {
             if (!trimmedUrl.startsWith("https://")) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Poster URL must start with https://");
             }
-            deleteCustomThumbnailIfInsideDir(video.getCustomThumbnailPath());
+            deletePathIfInsideThumbDir(video.getCustomThumbnailPath());
             video.setCustomThumbnailPath(null);
             video.setPosterUrl(trimmedUrl);
         }
 
         return PublicVideoDto.from(videoService.saveVideo(video));
+    }
+
+    @GetMapping("/{id}/subtitles")
+    public List<Map<String, Object>> getSubtitles(@PathVariable String id) {
+        Video video = videoService.getVideoById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (video.getSubtitles() == null) {
+            return List.of();
+        }
+        return video.getSubtitles().stream()
+                .map(s -> Map.<String, Object>of(
+                        "id", s.getId(),
+                        "label", (s.getLabel() == null || s.getLabel().isBlank()) ? "Subtitles" : s.getLabel(),
+                        "language", s.getLanguage() == null ? "und" : s.getLanguage(),
+                        "url", "/api/videos/" + id + "/subtitles/" + s.getId()
+                ))
+                .toList();
+    }
+
+    @PostMapping(value = "/{id}/subtitles", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> uploadSubtitle(
+            @PathVariable String id,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(defaultValue = "") String label,
+            @RequestParam(defaultValue = "und") String language) throws IOException {
+        Video video = videoService.getVideoById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a .srt or .vtt subtitle file.");
+        }
+        if (file.getSize() > 10L * 1024 * 1024) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Subtitle file is limited to 10 MB.");
+        }
+
+        String orig = file.getOriginalFilename() == null ? "Subtitles" : file.getOriginalFilename();
+        String finalLabel = label.isBlank() ? orig.replaceFirst("\\.[^.]+$", "").trim() : label.trim();
+        if (finalLabel.isEmpty()) finalLabel = "Subtitles";
+        String finalLang = language.isBlank() ? "und" : language.trim().toLowerCase(Locale.ROOT);
+
+        byte[] vttBytes = convertToVttBytes(file.getBytes());
+        String subId = UUID.randomUUID().toString().substring(0, 8);
+        Path subDir = Paths.get(thumbnailDirectory, "subtitles", video.getId()).toAbsolutePath().normalize();
+        Path thumbRoot = Paths.get(thumbnailDirectory).toAbsolutePath().normalize();
+        if (!subDir.startsWith(thumbRoot)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid subtitle directory.");
+        }
+        Files.createDirectories(subDir);
+        Path subPath = subDir.resolve(subId + ".vtt").normalize();
+        if (!subPath.startsWith(subDir)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid subtitle path.");
+        }
+        Files.write(subPath, vttBytes);
+
+        Video.SubtitleTrack track = new Video.SubtitleTrack();
+        track.setId(subId);
+        track.setLabel(finalLabel);
+        track.setLanguage(finalLang);
+        track.setFilePath(subPath.toString());
+
+        List<Video.SubtitleTrack> list = video.getSubtitles() == null
+                ? new ArrayList<>()
+                : new ArrayList<>(video.getSubtitles());
+        list.add(track);
+        video.setSubtitles(list);
+        videoService.saveVideo(video);
+
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
+                "id", subId,
+                "label", finalLabel,
+                "language", finalLang,
+                "url", "/api/videos/" + video.getId() + "/subtitles/" + subId
+        ));
+    }
+
+    @GetMapping("/{id}/subtitles/{subId}")
+    public ResponseEntity<byte[]> getSubtitle(@PathVariable String id, @PathVariable String subId) throws IOException {
+        Video video = videoService.getVideoById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        Video.SubtitleTrack sub = (video.getSubtitles() == null ? List.<Video.SubtitleTrack>of() : video.getSubtitles())
+                .stream()
+                .filter(s -> subId.equals(s.getId()))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+
+        Path thumbRoot = Paths.get(thumbnailDirectory).toAbsolutePath().normalize();
+        Path subPath = Paths.get(sub.getFilePath()).toAbsolutePath().normalize();
+        if (!subPath.startsWith(thumbRoot) || !Files.isRegularFile(subPath)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+
+        return ResponseEntity.ok()
+                .contentType(VTT_MEDIA_TYPE)
+                .cacheControl(CacheControl.maxAge(1, TimeUnit.HOURS).cachePublic())
+                .body(Files.readAllBytes(subPath));
+    }
+
+    @DeleteMapping("/{id}/subtitles/{subId}")
+    public ResponseEntity<Void> deleteSubtitle(@PathVariable String id, @PathVariable String subId) {
+        Video video = videoService.getVideoById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        List<Video.SubtitleTrack> list = video.getSubtitles() == null
+                ? List.of()
+                : video.getSubtitles();
+        Video.SubtitleTrack target = list.stream()
+                .filter(s -> subId.equals(s.getId()))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+
+        deletePathIfInsideThumbDir(target.getFilePath());
+        List<Video.SubtitleTrack> updated = new ArrayList<>(list);
+        updated.removeIf(s -> subId.equals(s.getId()));
+        video.setSubtitles(updated);
+        videoService.saveVideo(video);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{id}/progress")
@@ -318,162 +423,7 @@ public class VideoController {
     public List<Map<String, Object>> searchOnlineMetadata(
             @RequestParam String query,
             @RequestParam(defaultValue = "all") String type) {
-        String q = query == null ? "" : query.trim();
-        if (q.length() < 2) {
-            return List.of();
-        }
-
-        List<Map<String, Object>> results = new ArrayList<>();
-        if (!tmdbApiKey.isEmpty()) {
-            try {
-                String encoded = URLEncoder.encode(q, StandardCharsets.UTF_8);
-                String tmdbUrl = "https://api.themoviedb.org/3/search/multi?api_key="
-                        + URLEncoder.encode(tmdbApiKey, StandardCharsets.UTF_8)
-                        + "&query=" + encoded + "&include_adult=false";
-                HttpRequest req = HttpRequest.newBuilder(URI.create(tmdbUrl))
-                        .timeout(Duration.ofSeconds(8))
-                        .GET()
-                        .build();
-                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() == 200) {
-                    JsonNode root = objectMapper.readTree(resp.body());
-                    JsonNode items = root.get("results");
-                    if (items != null && items.isArray()) {
-                        for (JsonNode item : items) {
-                            String mediaType = jsonText(item, "media_type");
-                            if (!"movie".equals(mediaType) && !"tv".equals(mediaType)) continue;
-                            if ("movie".equals(type) && !"movie".equals(mediaType)) continue;
-                            if ("series".equals(type) && !"tv".equals(mediaType)) continue;
-                            String title = "tv".equals(mediaType)
-                                    ? jsonText(item, "name")
-                                    : jsonText(item, "title");
-                            String dateStr = "tv".equals(mediaType)
-                                    ? jsonText(item, "first_air_date")
-                                    : jsonText(item, "release_date");
-                            Integer year = parseYear(dateStr);
-                            String posterPath = jsonText(item, "poster_path");
-                            String poster = posterPath.isEmpty() ? "" : "https://image.tmdb.org/t/p/w500" + posterPath;
-                            Map<String, Object> entry = new LinkedHashMap<>();
-                            entry.put("title", title);
-                            entry.put("releaseYear", year);
-                            entry.put("category", "tv".equals(mediaType) ? "Series" : "Movies");
-                            entry.put("description", jsonText(item, "overview"));
-                            entry.put("posterUrl", poster);
-                            entry.put("source", "TMDB");
-                            results.add(entry);
-                            if (results.size() >= 8) break;
-                        }
-                    }
-                    if (!results.isEmpty()) return results;
-                }
-            } catch (Exception ignored) {
-                // Fall back to keyless lookup below
-            }
-        }
-
-        String encoded = URLEncoder.encode(q, StandardCharsets.UTF_8);
-        if (!"series".equalsIgnoreCase(type)) {
-            try {
-                String slug = q.toLowerCase(Locale.ROOT)
-                        .replaceAll("[^a-z0-9]+", "_")
-                        .replaceAll("^_+|_+$", "");
-                if (!slug.isEmpty()) {
-                    char first = slug.charAt(0);
-                    String imdbUrl = "https://v3.sg.media-imdb.com/suggestion/" + first + "/" + slug + ".json";
-                    HttpRequest req = HttpRequest.newBuilder(URI.create(imdbUrl))
-                            .timeout(Duration.ofSeconds(8))
-                            .header("User-Agent", "MediaVault/1.0")
-                            .GET()
-                            .build();
-                    HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-                    if (resp.statusCode() == 200) {
-                        JsonNode root = objectMapper.readTree(resp.body());
-                        JsonNode list = root.get("d");
-                        int added = 0;
-                        if (list != null && list.isArray()) {
-                            for (JsonNode item : list) {
-                                String qid = jsonText(item, "qid");
-                                if (!"movie".equalsIgnoreCase(qid) && !"tvMovie".equalsIgnoreCase(qid)) continue;
-                                String title = jsonText(item, "l");
-                                if (title.isEmpty()) continue;
-                                int y = jsonInt(item, "y");
-                                Integer year = (y >= 1900 && y <= 2100) ? y : null;
-                                JsonNode imgNode = item.get("i");
-                                String art = imgNode != null ? jsonText(imgNode, "imageUrl") : "";
-                                String stars = jsonText(item, "s");
-                                String desc = stars.isEmpty() ? "" : "Starring: " + stars;
-                                if (added == 0) {
-                                    String wiki = fetchWikipediaSummary(title, year);
-                                    if (!wiki.isEmpty()) {
-                                        desc = stars.isEmpty() ? wiki : (wiki + "\n\nStarring: " + stars);
-                                    }
-                                }
-                                Map<String, Object> entry = new LinkedHashMap<>();
-                                entry.put("title", title);
-                                entry.put("releaseYear", year);
-                                entry.put("category", "Movies");
-                                entry.put("description", desc);
-                                entry.put("posterUrl", art);
-                                entry.put("source", "IMDb");
-                                results.add(entry);
-                                if (++added >= 6) break;
-                            }
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-                // Ignore transient lookup errors
-            }
-        }
-
-        if (!"movie".equalsIgnoreCase(type)) {
-            try {
-                String tvMazeUrl = "https://api.tvmaze.com/search/shows?q=" + encoded;
-                HttpRequest req = HttpRequest.newBuilder(URI.create(tvMazeUrl))
-                        .timeout(Duration.ofSeconds(8))
-                        .GET()
-                        .build();
-                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() == 200) {
-                    JsonNode root = objectMapper.readTree(resp.body());
-                    int count = 0;
-                    if (root != null && root.isArray()) {
-                        for (JsonNode row : root) {
-                            JsonNode show = row.get("show");
-                            if (show == null || show.isNull()) continue;
-                            String title = jsonText(show, "name");
-                            if (title.isEmpty()) continue;
-                            Integer year = parseYear(jsonText(show, "premiered"));
-                            JsonNode imageNode = show.get("image");
-                            String poster = "";
-                            if (imageNode != null && !imageNode.isNull()) {
-                                poster = jsonText(imageNode, "original");
-                                if (poster.isEmpty()) {
-                                    poster = jsonText(imageNode, "medium");
-                                }
-                            }
-                            String summary = jsonText(show, "summary")
-                                    .replaceAll("<[^>]+>", " ")
-                                    .replaceAll("\\s+", " ")
-                                    .trim();
-                            Map<String, Object> entry = new LinkedHashMap<>();
-                            entry.put("title", title);
-                            entry.put("releaseYear", year);
-                            entry.put("category", "Series");
-                            entry.put("description", summary);
-                            entry.put("posterUrl", poster);
-                            entry.put("source", "TVMaze");
-                            results.add(entry);
-                            if (++count >= 5) break;
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-                // Ignore transient lookup errors
-            }
-        }
-
-        return results;
+        return metadataLookupService.search(query, type);
     }
 
     @DeleteMapping("/{id}")
@@ -484,7 +434,13 @@ public class VideoController {
             return ResponseEntity.notFound().build();
         }
 
-        deleteCustomThumbnailIfInsideDir(existing.get().getCustomThumbnailPath());
+        Video video = existing.get();
+        deletePathIfInsideThumbDir(video.getCustomThumbnailPath());
+        if (video.getSubtitles() != null) {
+            for (Video.SubtitleTrack sub : video.getSubtitles()) {
+                deletePathIfInsideThumbDir(sub.getFilePath());
+            }
+        }
         try {
             Path thumbDir = Paths.get(thumbnailDirectory).toAbsolutePath().normalize();
             Files.deleteIfExists(thumbDir.resolve(id + ".jpg").normalize());
@@ -540,71 +496,27 @@ public class VideoController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
-    private void deleteCustomThumbnailIfInsideDir(String customPathStr) {
-        if (customPathStr == null || customPathStr.isBlank()) return;
+    private void deletePathIfInsideThumbDir(String filePathStr) {
+        if (filePathStr == null || filePathStr.isBlank()) return;
         try {
             Path thumbDir = Paths.get(thumbnailDirectory).toAbsolutePath().normalize();
-            Path customPath = Paths.get(customPathStr).toAbsolutePath().normalize();
-            if (customPath.startsWith(thumbDir)) {
-                Files.deleteIfExists(customPath);
+            Path targetPath = Paths.get(filePathStr).toAbsolutePath().normalize();
+            if (targetPath.startsWith(thumbDir)) {
+                Files.deleteIfExists(targetPath);
             }
         } catch (Exception ignored) {
         }
     }
 
-    private String jsonText(JsonNode node, String field) {
-        if (node == null || !node.has(field)) return "";
-        JsonNode child = node.get(field);
-        if (child == null || child.isNull() || child.isMissingNode()) return "";
-        return child.isString() ? child.asString() : child.toString();
-    }
-
-    private int jsonInt(JsonNode node, String field) {
-        if (node == null || !node.has(field)) return 0;
-        JsonNode child = node.get(field);
-        if (child == null || child.isNull() || child.isMissingNode()) return 0;
-        return child.asInt(0);
-    }
-
-    private Integer parseYear(String dateStr) {
-        if (dateStr == null || dateStr.length() < 4) return null;
-        try {
-            int y = Integer.parseInt(dateStr.substring(0, 4));
-            return (y >= 1900 && y <= 2100) ? y : null;
-        } catch (Exception e) {
-            return null;
+    private byte[] convertToVttBytes(byte[] rawBytes) {
+        String text = new String(rawBytes, StandardCharsets.UTF_8)
+                .replace("\uFEFF", "")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n");
+        if (text.trim().startsWith("WEBVTT")) {
+            return text.getBytes(StandardCharsets.UTF_8);
         }
-    }
-
-    private String fetchWikipediaSummary(String title, Integer year) {
-        if (title == null || title.isBlank()) return "";
-        List<String> candidates = new ArrayList<>();
-        String base = title.trim().replace(' ', '_');
-        if (year != null) {
-            candidates.add(base + "_(" + year + "_film)");
-        }
-        candidates.add(base + "_(film)");
-        candidates.add(base);
-        for (String page : candidates) {
-            try {
-                String wikiUrl = "https://en.wikipedia.org/api/rest_v1/page/summary/"
-                        + URLEncoder.encode(page, StandardCharsets.UTF_8).replace("+", "%20");
-                HttpRequest req = HttpRequest.newBuilder(URI.create(wikiUrl))
-                        .timeout(Duration.ofSeconds(4))
-                        .header("User-Agent", "MediaVault/1.0")
-                        .GET()
-                        .build();
-                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() == 200) {
-                    JsonNode root = objectMapper.readTree(resp.body());
-                    String pageType = jsonText(root, "type");
-                    if ("disambiguation".equalsIgnoreCase(pageType)) continue;
-                    String extract = jsonText(root, "extract").trim();
-                    if (!extract.isEmpty()) return extract;
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        return "";
+        String converted = "WEBVTT\n\n" + SRT_TIMESTAMP.matcher(text).replaceAll("$1.$2");
+        return converted.getBytes(StandardCharsets.UTF_8);
     }
 }

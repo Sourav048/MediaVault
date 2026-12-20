@@ -8,7 +8,7 @@ import {
   startHlsPlayback,
   deleteHlsSession,
   isCloudId,
-  resolveCloudUrl,
+  resolveMediaUrl,
   uploadVideoSubtitle,
   deleteVideoSubtitle,
   saveCloudWatchProgress,
@@ -861,7 +861,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
 
   const fetchVttSubData = useCallback(async (rawUrl, offsetSeconds = 0) => {
     try {
-      const res = await fetch(resolveCloudUrl(rawUrl));
+      const res = await fetch(resolveMediaUrl(rawUrl, id));
       if (!res.ok) return null;
       const rawText = await res.text();
       const shifted = shiftVttText(rawText, offsetSeconds);
@@ -872,7 +872,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
     } catch {
       return null;
     }
-  }, []);
+  }, [id]);
 
   const syncTextTracks = useCallback(() => {
     const video = videoRef.current;
@@ -962,7 +962,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         type: "cloud",
         id: s.id,
         label: formatSubtitleLabel(s, idx),
-        isCloud: isCloudId(id),
+        isCloud: true,
       });
     });
     return list;
@@ -1068,7 +1068,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
 
   const toggleSubtitlesShortcut = useCallback(() => {
     if (subtitleOptions.length === 0) {
-      if (isOwner && isCloudId(id)) {
+      if (isOwner) {
         setSettingsOpen(true);
         setSettingsTab("subtitles");
         setShowControls(true);
@@ -2644,7 +2644,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
                 </div>
 
                 <div className="control-group control-right">
-                  {(subtitleOptions.length > 0 || (isOwner && isCloudId(id))) && (
+                  {(subtitleOptions.length > 0 || isOwner) && (
                     <button
                       type="button"
                       className={`pill-control cc-control ${activeSubtitle !== "off" ? "active" : ""}`}
@@ -2886,7 +2886,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
                               </div>
                             )}
 
-                            {isOwner && isCloudId(id) && (
+                            {isOwner && (
                               <div className="sub-upload-wrap">
                                 <input
                                   ref={subInputRef}
