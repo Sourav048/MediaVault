@@ -616,7 +616,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       }
       resetHideTimer();
     },
-    [id, resetHideTimer]
+    [resetHideTimer]
   );
 
   const seek = useCallback(
@@ -1136,7 +1136,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       });
     });
     return list;
-  }, [hlsSubtitles, cloudSubtitles, id]);
+  }, [hlsSubtitles, cloudSubtitles]);
 
   const activeAudioLabel = useMemo(() => {
     const found = audioOptions.find((a) => a.key === activeAudio);
@@ -1231,7 +1231,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         resetHideTimer();
       }
     },
-    [buffering, resetHideTimer, showToast]
+    [buffering, id, resetHideTimer, showToast]
   );
 
   const selectSubtitleOption = useCallback(
@@ -1269,7 +1269,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       subtitleOptions.find((s) => s.key === lastActiveSubtitleRef.current)?.key ||
       subtitleOptions[0].key;
     selectSubtitleOption(target);
-  }, [activeSubtitle, id, isOwner, selectSubtitleOption, showToast, subtitleOptions]);
+  }, [activeSubtitle, isOwner, selectSubtitleOption, showToast, subtitleOptions]);
 
   const handleUploadSubtitle = useCallback(
     async (event) => {

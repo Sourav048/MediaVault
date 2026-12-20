@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Routes, Route, NavLink, Link, useLocation, useSearchParams } from "react-router-dom";
 
 import {
@@ -24,8 +24,9 @@ import {
   deleteVideoSubtitle,
 } from "./services/api";
 
-import VideoPlayer from "./pages/VideoPlayer";
 import "./App.css";
+
+const VideoPlayer = lazy(() => import("./pages/VideoPlayer"));
 
 function formatCloudBytes(bytes) {
   const value = Number(bytes);
@@ -1227,17 +1228,21 @@ function EditVideoModal({ video, onClose, onSaved, onAuthError }) {
     }
   };
 
-  const [localPreviewUrl, setLocalPreviewUrl] = useState("");
+  const [localPreview, setLocalPreview] = useState({ file: null, url: "" });
   useEffect(() => {
-    if (!thumbnailFile) {
-      setLocalPreviewUrl("");
-      return;
-    }
+    if (!thumbnailFile) return undefined;
     const url = URL.createObjectURL(thumbnailFile);
-    setLocalPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
+    const frameId = requestAnimationFrame(() => {
+      setLocalPreview({ file: thumbnailFile, url });
+    });
+    return () => {
+      cancelAnimationFrame(frameId);
+      URL.revokeObjectURL(url);
+    };
   }, [thumbnailFile]);
 
+  const localPreviewUrl =
+    thumbnailFile && localPreview.file === thumbnailFile ? localPreview.url : "";
   const previewImage = localPreviewUrl || posterUrl || getThumbnailUrl(video);
 
   return (
@@ -1471,7 +1476,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   const subFileInput = useRef(null);
   const [folders, setFolders] = useState([]);
   const [folderPath, setFolderPath] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(localMode);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -1562,7 +1567,6 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   useEffect(() => {
     let active = true;
     if (cloudMode) {
-      setStorageLoading(true);
       getCloudStorageInfo()
         .then((info) => {
           if (!active) return;
@@ -1583,8 +1587,6 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
         });
     }
     if (localMode) {
-      setLoading(true);
-      setLocalStorageLoading(true);
       getAllFolders()
         .then((data) => { if (active) setFolders(data); })
         .catch((err) => {
@@ -1617,11 +1619,9 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
         .finally(() => {
           if (active) setLocalStorageLoading(false);
         });
-    } else {
-      setLoading(false);
     }
     return () => { active = false; };
-  }, [cloudMode, localMode]);
+  }, [cloudMode, localMode, onAuthError]);
 
   const handleSaveLocalQuota = async (e) => {
     e.preventDefault();
@@ -2408,11 +2408,11 @@ function App() {
     }
   };
 
-  const lockOwner = (reason = "") => {
+  const lockOwner = useCallback((reason = "") => {
     localStorage.removeItem("mediavault_admin_key");
     setAdminKey("");
     setAuthError(typeof reason === "string" ? reason : "");
-  };
+  }, []);
 
   const isInWatchlist = (video) => Boolean(video?.watchlist) || localWatchlist.has(video?.id);
 
@@ -2712,8 +2712,6 @@ function App() {
                 <UiIcon name={adminKey ? "unlock" : "lock"} size={14} />
                 <span>{adminKey ? "Owner" : "Guest"}</span>
               </button>
-
-              <div className="profile" title="MediaVault">MV</div>
             </div>
           </header>
         )}
@@ -2849,11 +2847,21 @@ function App() {
             <Route
               path="/watch/:id"
               element={
-                <VideoPlayer
-                  videos={videos}
-                  isOwner={!!adminKey}
-                  onProgressSync={handleVideoProgressUpdated}
-                />
+                <Suspense
+                  fallback={
+                    <div className="cinema-page">
+                      <div className="cinema-player-skeleton shimmer" role="status" aria-live="polite">
+                        <span>Loading Cinema Player...</span>
+                      </div>
+                    </div>
+                  }
+                >
+                  <VideoPlayer
+                    videos={videos}
+                    isOwner={!!adminKey}
+                    onProgressSync={handleVideoProgressUpdated}
+                  />
+                </Suspense>
               }
             />
           </Routes>

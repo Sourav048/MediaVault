@@ -319,21 +319,6 @@
   color: #e9d5ff;
 }
 
-.profile {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #9333ea, #5b21b6);
-  box-shadow: 0 4px 16px rgba(147, 51, 234, 0.3);
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 12px;
-  letter-spacing: 0.4px;
-  flex-shrink: 0;
-}
-
 /* Cinematic Hero */
 
 .hero {
@@ -1147,8 +1132,7 @@
   .search-kbd,
   .sidebar nav a.desktop-watchlist-link,
   .sidebar-nav-secondary,
-  .topbar .owner-status-pill,
-  .topbar .profile {
+  .topbar .owner-status-pill {
     display: none;
   }
 
@@ -1446,6 +1430,19 @@
   margin: 0 auto;
   padding-bottom: 30px;
   animation: cinemaAppear 0.35s ease;
+}
+
+.cinema-player-skeleton {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 240px;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  border: 1px solid rgba(168, 85, 247, 0.22);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 @keyframes cinemaAppear {
