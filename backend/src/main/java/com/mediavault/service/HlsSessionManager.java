@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,29 +28,36 @@ public class HlsSessionManager {
             "mediavault-hls"
     );
 
-    private static final int MAX_ACTIVE_SESSIONS = 1;
+    private static final int MAX_ACTIVE_SESSIONS = 2;
 
     private static final Duration MAX_INACTIVE_TIME =
             Duration.ofMinutes(10);
 
     public synchronized HlsSession createSession(String videoId) {
+        return createSession(videoId, "");
+    }
 
-        for (HlsSession session : sessions.values()) {
+    public synchronized HlsSession createSession(String videoId, String variantKey) {
+        String normalizedVariant = variantKey == null ? "" : variantKey;
+
+        for (HlsSession session : List.copyOf(sessions.values())) {
 
             if (session.getVideoId().equals(videoId)
                     && !session.isStopped()) {
 
-                if (session.isProcessRunning()) {
-                    session.updateLastAccessedAt();
-                    return session;
-                }
+                if (normalizedVariant.equals(session.getVariantKey())) {
+                    if (session.isProcessRunning()) {
+                        session.updateLastAccessedAt();
+                        return session;
+                    }
 
-                if (session.isConversionSuccessful()
-                        && Files.isRegularFile(session.getPlaylistPath())
-                        && fileHasContent(session.getPlaylistPath())) {
+                    if (session.isConversionSuccessful()
+                            && Files.isRegularFile(session.getPlaylistPath())
+                            && fileHasContent(session.getPlaylistPath())) {
 
-                    session.updateLastAccessedAt();
-                    return session;
+                        session.updateLastAccessedAt();
+                        return session;
+                    }
                 }
 
                 removeSession(session.getId());
@@ -76,6 +84,7 @@ public class HlsSessionManager {
             HlsSession session = new HlsSession(
                     sessionId,
                     videoId,
+                    normalizedVariant,
                     directory
             );
 

@@ -75,6 +75,19 @@ public class PlaybackController {
             response.put("subtitles", subtitlePayload);
         });
 
+        var audioPayload = videoInfo.getAudioTracks().stream()
+                .map(a -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("streamIndex", a.getIndex());
+                    item.put("codec", a.getCodec() == null ? "audio" : a.getCodec());
+                    item.put("language", a.getLanguage() == null ? "und" : a.getLanguage());
+                    item.put("title", a.getTitle() == null ? "" : a.getTitle());
+                    item.put("defaultTrack", a.isDefaultTrack());
+                    return item;
+                })
+                .toList();
+        response.put("audioTracks", audioPayload);
+
         String action = compatibility.getRecommendedAction();
 
         response.put("action", action);
@@ -106,12 +119,16 @@ public class PlaybackController {
 
     // Start or reuse an HLS conversion.
     @PostMapping("/{id}/hls")
-    public Map<String, Object> startHls(@PathVariable String id) throws IOException {
+    public Map<String, Object> startHls(
+            @PathVariable String id,
+            @RequestParam(defaultValue = "0") int height,
+            @RequestParam(defaultValue = "0") double start,
+            @RequestParam(defaultValue = "-1") int audioStream) throws IOException {
 
         try {
 
             HlsSession session =
-                    hlsStreamingService.startHlsSession(id);
+                    hlsStreamingService.startHlsSession(id, height, start, audioStream);
 
             Map<String, Object> response = new LinkedHashMap<>();
 

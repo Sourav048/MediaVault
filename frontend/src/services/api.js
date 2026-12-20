@@ -348,16 +348,16 @@ export const getDownloadUrl = (id) => {
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
   return `${apiBase}/api/videos/${id}/stream`;
 };
-export const startHlsPlayback = async (id, { height = 480, start = 0, audioStream = -1 } = {}) => {
+export const startHlsPlayback = async (id, { height = 0, start = 0, audioStream = -1 } = {}) => {
+  const params = new URLSearchParams({
+    height: String(Math.max(0, Math.round(height || 0))),
+    start: String(Math.max(0, Number(start) || 0).toFixed(2)),
+    audioStream: String(Number.isInteger(audioStream) ? audioStream : -1),
+  });
   if (isCloudId(id)) {
-    const params = new URLSearchParams({
-      height: String(Math.round(height || 480)),
-      start: String(Math.max(0, Number(start) || 0).toFixed(2)),
-      audioStream: String(Number.isInteger(audioStream) ? audioStream : -1),
-    });
     return (await cloudApi.post(`/api/videos/${rawId(id)}/hls?${params.toString()}`, null, { timeout: 25000 })).data;
   }
-  return (await api.post(`/videos/${id}/hls`)).data;
+  return (await api.post(`/videos/${id}/hls?${params.toString()}`, null, { timeout: 25000 })).data;
 };
 export const deleteHlsSession = async (sessionId, isCloud = false, keepalive = false) => {
   if (!sessionId) return;

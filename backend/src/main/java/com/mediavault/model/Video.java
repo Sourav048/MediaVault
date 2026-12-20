@@ -42,6 +42,7 @@ public class Video {
         private String label;
         private String language;
         private String filePath;
+        private String sourcePath;
 
         public String getId() {
             return id;
@@ -73,6 +74,14 @@ public class Video {
 
         public void setFilePath(String filePath) {
             this.filePath = filePath;
+        }
+
+        public String getSourcePath() {
+            return sourcePath;
+        }
+
+        public void setSourcePath(String sourcePath) {
+            this.sourcePath = sourcePath;
         }
     }
 

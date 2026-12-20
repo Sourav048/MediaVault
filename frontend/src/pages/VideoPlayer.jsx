@@ -594,7 +594,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         totalDur > 0 ? Math.min(totalDur, targetTime) : Math.max(0, targetTime)
       );
 
-      if (isCloudId(id) && activeHlsSessionRef.current.id) {
+      if (activeHlsSessionRef.current.id) {
         const offset = hlsStartOffsetRef.current;
         const maxReachable = offset + rawBufferedEndRef.current + 1.5;
         if (clamped >= offset && clamped <= maxReachable) {
@@ -1160,6 +1160,19 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         activeAudioRef.current = option.key;
         setActiveAudio(option.key);
 
+        if ((activeHlsSessionRef.current.id || !option.url) && !option.isDefault && switchStreamRef.current) {
+          showToast(`Switching audio: ${option.label}...`);
+          switchStreamRef.current({
+            targetTier: activeTierHeightRef.current,
+            startTime: realCurrentTimeRef.current,
+            audioStreamOverride: option.streamIndex,
+            forceHls: !isCloudId(id),
+            autoPlay: !video?.paused || buffering,
+          });
+          resetHideTimer();
+          return;
+        }
+
         if (activeHlsSessionRef.current.id && switchStreamRef.current) {
           showToast(`Switching audio: ${option.label}...`);
           switchStreamRef.current({
@@ -1192,7 +1205,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           if (video) {
             video.muted = true;
           }
-          setAltAudioSrc(resolveCloudUrl(option.url));
+          setAltAudioSrc(resolveMediaUrl(option.url, id));
           showToast(`Loading audio: ${option.label}...`);
         }
         resetHideTimer();
@@ -1444,7 +1457,8 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
 
     const attemptAutoDowngrade = () => {
       if (qualitySelectionRef.current !== "auto") return;
-      if (!isCloudId(id) || switchingQualityRef.current) return;
+      if (switchingQualityRef.current) return;
+      if (!isCloudId(id) && !activeHlsSessionRef.current.id) return;
       const now = Date.now();
       if (now - lastQualitySwitchAtRef.current < 8000) return;
 
@@ -1599,7 +1613,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       smoothSinceRef.current = 0;
       if (
         qualitySelectionRef.current !== "auto" ||
-        !isCloudId(id) ||
+        (!isCloudId(id) && !activeHlsSessionRef.current.id) ||
         video.paused ||
         video.seeking ||
         switchingQualityRef.current
@@ -1753,7 +1767,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
     const upgradeCheckInterval = setInterval(() => {
       if (
         qualitySelectionRef.current !== "auto" ||
-        !isCloudId(id) ||
+        (!isCloudId(id) && !activeHlsSessionRef.current.id) ||
         video.paused ||
         switchingQualityRef.current ||
         !smoothSinceRef.current
@@ -1996,10 +2010,11 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       targetTier,
       startTime = 0,
       audioStreamOverride = null,
+      forceHls = false,
       autoPlay = true,
     }) => {
       const info = playbackInfoRef.current;
-      if (!info || !isCloudId(id)) return;
+      if (!info) return;
 
       const token = ++switchTokenRef.current;
       switchingQualityRef.current = true;
@@ -2015,7 +2030,10 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
 
       const safeStart = Math.max(0, Number(startTime) || 0);
       const srcTier = info.sourceTierHeight || getTierHeight(sourceSizeRef.current.width, sourceSizeRef.current.height);
-      const useDirect = !srcTier || targetTier >= srcTier;
+      const canPlayDirect = info.action === "PLAY_ORIGINAL" && Boolean(info.streamUrl);
+      const useDirect = canPlayDirect && !forceHls && (!srcTier || targetTier >= srcTier);
+      const localApiBase = (import.meta.env.VITE_API_URL || window.location.origin).replace(/\/$/, "");
+      const streamBaseURL = isCloudId(id) ? window.location.origin : localApiBase;
 
       try {
         if (useDirect) {
@@ -2031,8 +2049,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           const video = videoRef.current;
           if (!video) return;
 
-          const baseURL = window.location.origin;
-          const streamUrl = new URL(info.streamUrl, `${baseURL}/`).href;
+          const streamUrl = new URL(info.streamUrl, `${streamBaseURL}/`).href;
 
           const currentAudioKey = activeAudioRef.current;
           const tracks = cloudAudioTracksRef.current;
@@ -2040,10 +2057,10 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
             const chosenIdx = Number(String(currentAudioKey).slice(6));
             const defaultTrack = tracks.find((t) => t.defaultTrack) || tracks[0];
             const chosenTrack = tracks.find((t) => t.streamIndex === chosenIdx);
-            if (chosenTrack && chosenTrack.streamIndex !== defaultTrack?.streamIndex) {
+            if (chosenTrack && chosenTrack.url && chosenTrack.streamIndex !== defaultTrack?.streamIndex) {
               usingAltAudioRef.current = true;
               video.muted = true;
-              setAltAudioSrc(resolveCloudUrl(chosenTrack.url));
+              setAltAudioSrc(resolveMediaUrl(chosenTrack.url, id));
             } else {
               usingAltAudioRef.current = false;
               setAltAudioSrc("");
@@ -2068,15 +2085,20 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           return;
         }
 
-        // Ephemeral Cloud HLS transcode for downgraded resolution
+        // Ephemeral HLS transcode (Cloud downgrade OR Local incompatible MKV/HEVC/DTS OR local downgrade)
+        const resolvedTier = targetTier > 0 ? targetTier : srcTier;
         hlsStartOffsetRef.current = safeStart;
         setHlsStartOffset(safeStart);
         rawBufferedEndRef.current = 0;
         setBufferedEnd(safeStart);
-        activeTierHeightRef.current = targetTier;
-        setActiveTierHeight(targetTier);
-        setPlaybackMode(`${formatTierLabel(targetTier)} Stream`);
-        setStatus(`Preparing ${formatTierLabel(targetTier)} stream...`);
+        activeTierHeightRef.current = resolvedTier;
+        setActiveTierHeight(resolvedTier);
+        setPlaybackMode(resolvedTier > 0 ? `${formatTierLabel(resolvedTier)} HLS` : "HLS adaptive");
+        setStatus(
+          resolvedTier > 0
+            ? `Preparing ${formatTierLabel(resolvedTier)} stream...`
+            : "Preparing compatible stream..."
+        );
 
         usingAltAudioRef.current = false;
         setAltAudioSrc("");
@@ -2090,18 +2112,21 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         }
 
         const session = await startHlsPlayback(id, {
-          height: targetTier,
+          height: resolvedTier,
           start: safeStart,
           audioStream: audioIdx,
         });
 
+        const sessionIsCloud = isCloudId(id);
         if (cancelled || token !== switchTokenRef.current) {
-          await deleteHlsSession(session.sessionId, true);
+          await deleteHlsSession(session.sessionId, sessionIsCloud);
           return;
         }
 
-        activeHlsSessionRef.current = { id: session.sessionId, isCloud: true };
-        const playlistUrl = resolveCloudUrl(session.playlistUrl);
+        activeHlsSessionRef.current = { id: session.sessionId, isCloud: sessionIsCloud };
+        const playlistUrl = sessionIsCloud
+          ? resolveCloudUrl(session.playlistUrl)
+          : new URL(session.playlistUrl, `${localApiBase}/`).href;
 
         const ready = await waitForPlaylist(playlistUrl, token);
         if (cancelled || token !== switchTokenRef.current || !ready) return;
@@ -2118,14 +2143,35 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           hls.subtitleDisplay = false;
           hlsRef.current = hls;
 
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
             if (cancelled || token !== switchTokenRef.current) return;
             switchingQualityRef.current = false;
-            setStatus(`Playing ${formatTierLabel(targetTier)}`);
+            if (Array.isArray(data?.subtitleTracks) && data.subtitleTracks.length > 0) {
+              setHlsSubtitles(
+                data.subtitleTracks.map((s, idx) => ({
+                  index: idx,
+                  name: s.name,
+                  lang: s.lang,
+                }))
+              );
+            }
+            setStatus(resolvedTier > 0 ? `Playing ${formatTierLabel(resolvedTier)}` : "Playing HLS stream");
             video.muted = mutedRef.current;
             video.volume = volumeRef.current;
             video.playbackRate = speedRef.current;
             if (autoPlay) video.play().catch(console.error);
+          });
+
+          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
+            if (cancelled) return;
+            const list = data?.subtitleTracks || [];
+            setHlsSubtitles(
+              list.map((s, idx) => ({
+                index: idx,
+                name: s.name,
+                lang: s.lang,
+              }))
+            );
           });
 
           hls.on(Hls.Events.ERROR, (_, data) => {
@@ -2136,7 +2182,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
               data.type === Hls.ErrorTypes.NETWORK_ERROR
             ) {
               const ladder = buildTierLadder(srcTier);
-              const idx = ladder.indexOf(targetTier);
+              const idx = ladder.indexOf(resolvedTier);
               if (idx >= 0 && idx < ladder.length - 1) {
                 const lower = ladder[idx + 1];
                 showToast(`Auto adjusted to ${formatTierLabel(lower)}`);
@@ -2144,7 +2190,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
                 return;
               }
             }
-            setError(`Stream interrupted at ${formatTierLabel(targetTier)}. Try another resolution.`);
+            setError(`Stream interrupted at ${formatTierLabel(resolvedTier)}. Try another resolution.`);
             setStatus("Playback failed");
             setBuffering(false);
             destroyMediaOnly();
@@ -2162,7 +2208,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           video.playbackRate = speedRef.current;
           switchingQualityRef.current = false;
           if (autoPlay) video.play().catch(console.error);
-          setStatus(`Playing ${formatTierLabel(targetTier)}`);
+          setStatus(resolvedTier > 0 ? `Playing ${formatTierLabel(resolvedTier)}` : "Playing HLS stream");
           return;
         }
 
@@ -2257,38 +2303,40 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         const localApiBase = (import.meta.env.VITE_API_URL || window.location.origin).replace(/\/$/, "");
         const baseURL = isCloudId(id) ? window.location.origin : localApiBase;
 
+        const probedWidth = Number(playback.videoWidth || 0);
+        const probedHeight = Number(playback.videoHeight || 0);
+        const probedDur = Number(playback.durationSeconds || 0);
+
+        if (probedWidth > 0 && probedHeight > 0) {
+          sourceSizeRef.current = { width: probedWidth, height: probedHeight };
+          setSourceSize({ width: probedWidth, height: probedHeight });
+        }
+        if (probedDur > 0) {
+          fullDurationRef.current = probedDur;
+          setFullDuration(probedDur);
+          setDuration(probedDur);
+        }
+
+        const srcTier = getTierHeight(probedWidth, probedHeight);
+        playbackInfoRef.current = {
+          action: playback.action,
+          streamUrl: playback.streamUrl || "",
+          sourceTierHeight: srcTier,
+          fullDuration: probedDur,
+        };
+
+        let startAt = 0;
+        const localSaved = Number(localStorage.getItem(`mediavault_progress_${id}`) || 0);
+        const serverSaved = Number(videoMetaRef.current?.watchProgressSeconds || 0);
+        const saved = Math.max(localSaved, serverSaved);
+        if (saved > 5 && (!probedDur || saved < probedDur - 8)) {
+          startAt = saved;
+          setResumedFrom(saved);
+        }
+
+        const ladder = buildTierLadder(srcTier);
+
         if (playback.action === "PLAY_ORIGINAL") {
-          const probedWidth = Number(playback.videoWidth || 0);
-          const probedHeight = Number(playback.videoHeight || 0);
-          const probedDur = Number(playback.durationSeconds || 0);
-
-          if (probedWidth > 0 && probedHeight > 0) {
-            sourceSizeRef.current = { width: probedWidth, height: probedHeight };
-            setSourceSize({ width: probedWidth, height: probedHeight });
-          }
-          if (probedDur > 0) {
-            fullDurationRef.current = probedDur;
-            setFullDuration(probedDur);
-            setDuration(probedDur);
-          }
-
-          const srcTier = getTierHeight(probedWidth, probedHeight);
-          playbackInfoRef.current = {
-            streamUrl: playback.streamUrl,
-            sourceTierHeight: srcTier,
-            fullDuration: probedDur,
-          };
-
-          let startAt = 0;
-          const localSaved = Number(localStorage.getItem(`mediavault_progress_${id}`) || 0);
-          const serverSaved = Number(videoMetaRef.current?.watchProgressSeconds || 0);
-          const saved = Math.max(localSaved, serverSaved);
-          if (saved > 5 && (!probedDur || saved < probedDur - 8)) {
-            startAt = saved;
-            setResumedFrom(saved);
-          }
-
-          const ladder = buildTierLadder(srcTier);
           const initialTier = isCloudId(id) && ladder.length > 0
             ? pickInitialAutoTier(ladder)
             : srcTier;
@@ -2317,111 +2365,18 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           return;
         }
 
-        // Legacy local backend HLS fallback (non-cloud incompatible containers)
-        setStatus("Preparing compatible stream...");
-        const session = await startHlsPlayback(id);
-        if (cancelled) {
-          await deleteHlsSession(session.sessionId, false);
-          return;
+        // Local incompatible container / audio / HEVC -> unified seekable HLS transcode
+        let initialLocalTier = ladder.length > 0 ? pickInitialAutoTier(ladder) : srcTier;
+        if (!isCloudId(id) && initialLocalTier >= 2160 && ladder.includes(1080)) {
+          initialLocalTier = 1080;
         }
-
-        activeHlsSessionRef.current = { id: session.sessionId, isCloud: false };
-        const playlistUrl = new URL(session.playlistUrl, `${baseURL}/`).href;
-        setPlaybackMode("HLS adaptive");
-
-        const token = switchTokenRef.current;
-        const ready = await waitForPlaylist(playlistUrl, token);
-        if (cancelled || !ready) return;
-
-        const video = videoRef.current;
-        if (!video) return;
-
-        if (Hls.isSupported()) {
-          const hls = new Hls({
-            enableWorker: true,
-            maxBufferLength: 15,
-            maxMaxBufferLength: 30,
-          });
-          hls.subtitleDisplay = false;
-          hlsRef.current = hls;
-
-          hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
-            if (cancelled) return;
-            setHlsLevels(data?.levels || []);
-            setSelectedLevel(-1);
-            if (Array.isArray(data?.audioTracks) && data.audioTracks.length > 0) {
-              setHlsAudioTracks(
-                data.audioTracks.map((t, idx) => ({
-                  index: idx,
-                  name: t.name,
-                  lang: t.lang,
-                }))
-              );
-              setActiveAudio(`hls:${hls.audioTrack >= 0 ? hls.audioTrack : 0}`);
-            }
-            if (Array.isArray(data?.subtitleTracks) && data.subtitleTracks.length > 0) {
-              setHlsSubtitles(
-                data.subtitleTracks.map((s, idx) => ({
-                  index: idx,
-                  name: s.name,
-                  lang: s.lang,
-                }))
-              );
-            }
-            setStatus("Playing HLS stream");
-            video.play().catch(console.error);
-          });
-
-          hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_, data) => {
-            if (cancelled) return;
-            const list = data?.audioTracks || [];
-            setHlsAudioTracks(
-              list.map((t, idx) => ({
-                index: idx,
-                name: t.name,
-                lang: t.lang,
-              }))
-            );
-            if (list.length > 0 && hls.audioTrack >= 0) {
-              setActiveAudio(`hls:${hls.audioTrack}`);
-            }
-          });
-
-          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
-            if (cancelled) return;
-            const list = data?.subtitleTracks || [];
-            setHlsSubtitles(
-              list.map((s, idx) => ({
-                index: idx,
-                name: s.name,
-                lang: s.lang,
-              }))
-            );
-          });
-
-          hls.on(Hls.Events.ERROR, (_, data) => {
-            if (!data.fatal || cancelled) return;
-            setError(`HLS error: ${data.type} - ${data.details}`);
-            setStatus("Playback failed");
-            destroyAll();
-            stopActiveHlsSession();
-          });
-
-          hls.loadSource(playlistUrl);
-          hls.attachMedia(video);
-          setStatus("Loading HLS stream...");
-          return;
-        }
-
-        if (video.canPlayType("application/vnd.apple.mpegurl")) {
-          video.src = playlistUrl;
-          video.load();
-          video.play().catch(console.error);
-          setStatus("Playing native HLS stream");
-          return;
-        }
-
-        throw new Error("Your browser does not support HLS playback.");
+        if (startAt > 0) resumeAppliedRef.current = true;
+        await switchCloudStream({
+          targetTier: initialLocalTier,
+          startTime: startAt,
+          autoPlay: true,
+        });
+        return;
       } catch (err) {
         console.error("Playback error:", err);
         if (!cancelled) {
@@ -2458,8 +2413,8 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
     getTierHeight(nativeSize.width, nativeSize.height);
 
   const tierLadder = useMemo(
-    () => (isCloudId(id) ? buildTierLadder(sourceTierHeight) : []),
-    [id, sourceTierHeight]
+    () => buildTierLadder(sourceTierHeight),
+    [sourceTierHeight]
   );
 
   const resolutionLabel =

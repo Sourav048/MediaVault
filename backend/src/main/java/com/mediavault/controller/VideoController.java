@@ -7,6 +7,7 @@ import com.mediavault.repository.LocalSettingsRepository;
 import com.mediavault.service.MetadataLookupService;
 import com.mediavault.service.ThumbnailService;
 import com.mediavault.service.VideoService;
+import com.mediavault.util.SubtitleUtils;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
@@ -22,7 +23,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -36,14 +36,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/videos")
 public class VideoController {
 
     private static final String STORAGE_SETTINGS_ID = "local-storage";
-    private static final Pattern SRT_TIMESTAMP = Pattern.compile("(\\d{2}:\\d{2}:\\d{2}),(\\d{3})");
     private static final MediaType VTT_MEDIA_TYPE = MediaType.parseMediaType("text/vtt;charset=UTF-8");
 
     private final VideoService videoService;
@@ -298,7 +296,7 @@ public class VideoController {
         if (finalLabel.isEmpty()) finalLabel = "Subtitles";
         String finalLang = language.isBlank() ? "und" : language.trim().toLowerCase(Locale.ROOT);
 
-        byte[] vttBytes = convertToVttBytes(file.getBytes());
+        byte[] vttBytes = SubtitleUtils.convertToVttBytes(file.getBytes());
         String subId = UUID.randomUUID().toString().substring(0, 8);
         Path subDir = Paths.get(thumbnailDirectory, "subtitles", video.getId()).toAbsolutePath().normalize();
         Path thumbRoot = Paths.get(thumbnailDirectory).toAbsolutePath().normalize();
@@ -506,17 +504,5 @@ public class VideoController {
             }
         } catch (Exception ignored) {
         }
-    }
-
-    private byte[] convertToVttBytes(byte[] rawBytes) {
-        String text = new String(rawBytes, StandardCharsets.UTF_8)
-                .replace("\uFEFF", "")
-                .replace("\r\n", "\n")
-                .replace("\r", "\n");
-        if (text.trim().startsWith("WEBVTT")) {
-            return text.getBytes(StandardCharsets.UTF_8);
-        }
-        String converted = "WEBVTT\n\n" + SRT_TIMESTAMP.matcher(text).replaceAll("$1.$2");
-        return converted.getBytes(StandardCharsets.UTF_8);
     }
 }

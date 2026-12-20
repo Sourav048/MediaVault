@@ -7,6 +7,7 @@ public class HlsSession {
 
     private final String id;
     private final String videoId;
+    private final String variantKey;
     private final Path directory;
     private final Path playlistPath;
     private final Instant createdAt;
@@ -15,9 +16,10 @@ public class HlsSession {
     private volatile Process process;
     private volatile boolean stopped;
 
-    public HlsSession(String id, String videoId, Path directory) {
+    public HlsSession(String id, String videoId, String variantKey, Path directory) {
         this.id = id;
         this.videoId = videoId;
+        this.variantKey = variantKey == null ? "" : variantKey;
         this.directory = directory;
         this.playlistPath = directory.resolve("index.m3u8");
         this.createdAt = Instant.now();
@@ -30,6 +32,10 @@ public class HlsSession {
 
     public String getVideoId() {
         return videoId;
+    }
+
+    public String getVariantKey() {
+        return variantKey;
     }
 
     public Path getDirectory() {

@@ -1,5 +1,5 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
-import { Routes, Route, NavLink, Link } from "react-router-dom";
+import { Routes, Route, NavLink, Link, useSearchParams } from "react-router-dom";
 
 import {
   getAllVideos,
@@ -313,6 +313,51 @@ function sortVideosList(list, sortBy) {
   }
 }
 
+function buildSeriesShows(videos) {
+  const groups = new Map();
+  videos.forEach((v) => {
+    const key = getSeriesGroupKey(v);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(v);
+  });
+
+  return Array.from(groups.entries())
+    .map(([name, episodes]) => {
+      const sorted = [...episodes].sort((a, b) => {
+        const sa = Number(a.seasonNumber || 1);
+        const sb = Number(b.seasonNumber || 1);
+        if (sa !== sb) return sa - sb;
+        const ea = Number(a.episodeNumber || 0);
+        const eb = Number(b.episodeNumber || 0);
+        if (ea !== eb) return ea - eb;
+        return (a.title || "").localeCompare(b.title || "");
+      });
+      const seasons = Array.from(
+        new Set(sorted.map((ep) => Number(ep.seasonNumber || 1)))
+      ).sort((a, b) => a - b);
+      const cover = sorted.find((ep) => getThumbnailUrl(ep)) || sorted[0];
+      const latestAddedAt = sorted.reduce((latest, ep) => {
+        const ts = ep.addedAt ? new Date(ep.addedAt).getTime() : 0;
+        return ts > latest ? ts : latest;
+      }, 0);
+      const totalSize = sorted.reduce((sum, ep) => sum + Number(ep.size || 0), 0);
+      const releaseYear = sorted.find((ep) => ep.releaseYear)?.releaseYear || null;
+      const qualityBadge = formatQualityBadge(cover?.videoHeight, cover?.videoWidth);
+      return {
+        name,
+        episodes: sorted,
+        seasons,
+        coverUrl: cover ? getThumbnailUrl(cover) : "",
+        firstEpisode: sorted[0],
+        latestAddedAt,
+        totalSize,
+        releaseYear,
+        qualityBadge,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 function VideoLibrary({
   videos,
   title,
@@ -322,21 +367,68 @@ function VideoLibrary({
   onToggleWatchlist,
   isInWatchlist,
   isOwner,
+  groupSeries = false,
   emptyTitle = "No videos found",
   emptyHint = "Your collection is waiting for something to play.",
 }) {
   const [sortBy, setSortBy] = useState("newest");
-  const sortedVideos = useMemo(() => sortVideosList(videos, sortBy), [videos, sortBy]);
+  const gradients = [
+    "gradient-purple",
+    "gradient-blue",
+    "gradient-pink",
+    "gradient-orange",
+    "gradient-green",
+  ];
+
+  const entries = useMemo(() => {
+    if (!groupSeries) {
+      return sortVideosList(videos, sortBy).map((video) => ({
+        kind: "video",
+        id: video.id,
+        video,
+      }));
+    }
+    const nonSeries = videos
+      .filter((v) => v.category !== "Series")
+      .map((video) => ({
+        kind: "video",
+        id: video.id,
+        title: video.title || "",
+        addedAt: video.addedAt,
+        size: video.size,
+        releaseYear: video.releaseYear,
+        video,
+      }));
+    const seriesShows = buildSeriesShows(videos.filter((v) => v.category === "Series")).map(
+      (show) => ({
+        kind: "series",
+        id: `series:${show.name}`,
+        title: show.name,
+        addedAt: show.latestAddedAt,
+        size: show.totalSize,
+        releaseYear: show.releaseYear,
+        show,
+      })
+    );
+    return sortVideosList([...nonSeries, ...seriesShows], sortBy);
+  }, [videos, sortBy, groupSeries]);
+
+  const seriesCount = groupSeries ? entries.filter((e) => e.kind === "series").length : 0;
+  const computedSubtitle = subtitle || (
+    groupSeries && seriesCount > 0
+      ? `${entries.length} title(s) · ${videos.length} total video(s)`
+      : `${videos.length} video(s) in this view`
+  );
 
   return (
     <section className="library">
       <div className="section-heading">
         <div>
           <h2>{title}</h2>
-          <p>{subtitle || `${videos.length} video(s) in this view`}</p>
+          <p>{computedSubtitle}</p>
         </div>
 
-        {videos.length > 1 && (
+        {entries.length > 1 && (
           <div className="library-controls">
             <select
               className="library-sort-select"
@@ -354,7 +446,7 @@ function VideoLibrary({
         )}
       </div>
 
-      {sortedVideos.length === 0 ? (
+      {entries.length === 0 ? (
         <div className="empty-state">
           <span>🎬</span>
           <h3>{emptyTitle}</h3>
@@ -362,18 +454,62 @@ function VideoLibrary({
         </div>
       ) : (
         <div className="video-grid">
-          {sortedVideos.map((video, index) => (
-            <VideoCard
-              key={video.id}
-              video={video}
-              index={index}
-              onRemove={onRemove}
-              onEdit={onEdit}
-              onToggleWatchlist={onToggleWatchlist}
-              inWatchlist={isInWatchlist(video)}
-              isOwner={isOwner}
-            />
-          ))}
+          {entries.map((entry, index) => {
+            if (entry.kind === "series") {
+              const { show } = entry;
+              const metaParts = [
+                `${show.seasons.length} Season${show.seasons.length === 1 ? "" : "s"}`,
+                `${show.episodes.length} Ep${show.episodes.length === 1 ? "" : "s"}`,
+              ];
+              if (show.totalSize > 0) metaParts.push(formatCloudBytes(show.totalSize));
+              return (
+                <Link
+                  key={entry.id}
+                  to={`/series?show=${encodeURIComponent(show.name)}`}
+                  className="video-card series-show-card"
+                >
+                  <div className={`video-thumbnail ${gradients[index % gradients.length]}`}>
+                    {show.coverUrl && (
+                      <img
+                        src={show.coverUrl}
+                        alt={show.name}
+                        className="video-thumbnail-image"
+                        loading="lazy"
+                        onError={(e) => {
+                          e.currentTarget.style.display = "none";
+                        }}
+                      />
+                    )}
+                    <span className="play-icon">📺</span>
+                    <span className="thumbnail-category">Series</span>
+                    {show.qualityBadge && (
+                      <div className="thumbnail-badges-right">
+                        <span className="thumb-badge quality">{show.qualityBadge}</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="video-info">
+                    <h3>{show.name}</h3>
+                    <p>{metaParts.join(" · ")}</p>
+                  </div>
+                </Link>
+              );
+            }
+
+            const { video } = entry;
+            return (
+              <VideoCard
+                key={video.id}
+                video={video}
+                index={index}
+                onRemove={onRemove}
+                onEdit={onEdit}
+                onToggleWatchlist={onToggleWatchlist}
+                inWatchlist={isInWatchlist(video)}
+                isOwner={isOwner}
+              />
+            );
+          })}
         </div>
       )}
     </section>
@@ -388,44 +524,25 @@ function SeriesLibrary({
   isInWatchlist,
   isOwner,
 }) {
-  const [selectedShow, setSelectedShow] = useState(null);
+  const [searchParams, setSearchParams] = useSearchParams();
   const [selectedSeason, setSelectedSeason] = useState("all");
+  const selectedShow = searchParams.get("show") || "";
 
-  const shows = useMemo(() => {
-    const groups = new Map();
-    videos.forEach((v) => {
-      const key = getSeriesGroupKey(v);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(v);
-    });
+  const shows = useMemo(() => buildSeriesShows(videos), [videos]);
 
-    return Array.from(groups.entries())
-      .map(([name, episodes]) => {
-        const sorted = [...episodes].sort((a, b) => {
-          const sa = Number(a.seasonNumber || 1);
-          const sb = Number(b.seasonNumber || 1);
-          if (sa !== sb) return sa - sb;
-          const ea = Number(a.episodeNumber || 0);
-          const eb = Number(b.episodeNumber || 0);
-          if (ea !== eb) return ea - eb;
-          return (a.title || "").localeCompare(b.title || "");
-        });
-        const seasons = Array.from(
-          new Set(sorted.map((ep) => Number(ep.seasonNumber || 1)))
-        ).sort((a, b) => a - b);
-        const cover = sorted.find((ep) => getThumbnailUrl(ep)) || sorted[0];
-        return {
-          name,
-          episodes: sorted,
-          seasons,
-          coverUrl: cover ? getThumbnailUrl(cover) : "",
-          firstEpisode: sorted[0],
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [videos]);
+  const activeShow = shows.find(
+    (s) => s.name.toLowerCase() === selectedShow.trim().toLowerCase()
+  ) || null;
 
-  const activeShow = shows.find((s) => s.name === selectedShow) || null;
+  const openShow = (showName) => {
+    setSelectedSeason("all");
+    setSearchParams({ show: showName });
+  };
+
+  const closeShow = () => {
+    setSelectedSeason("all");
+    setSearchParams({});
+  };
 
   if (activeShow) {
     const filteredEpisodes =
@@ -442,10 +559,7 @@ function SeriesLibrary({
             <button
               type="button"
               className="storage-action-btn series-back-btn"
-              onClick={() => {
-                setSelectedShow(null);
-                setSelectedSeason("all");
-              }}
+              onClick={closeShow}
             >
               ← All Series
             </button>
@@ -526,17 +640,13 @@ function SeriesLibrary({
             <div
               key={show.name}
               className="video-card series-show-card"
-              onClick={() => {
-                setSelectedShow(show.name);
-                setSelectedSeason("all");
-              }}
+              onClick={() => openShow(show.name)}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  setSelectedShow(show.name);
-                  setSelectedSeason("all");
+                  openShow(show.name);
                 }
               }}
             >
@@ -547,10 +657,18 @@ function SeriesLibrary({
                     alt={show.name}
                     className="video-thumbnail-image"
                     loading="lazy"
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
                   />
                 )}
                 <span className="play-icon">📺</span>
-                <span className="thumbnail-category">{show.episodes.length} Episodes</span>
+                <span className="thumbnail-category">{show.episodes.length} Ep{show.episodes.length === 1 ? "" : "s"}</span>
+                {show.qualityBadge && (
+                  <div className="thumbnail-badges-right">
+                    <span className="thumb-badge quality">{show.qualityBadge}</span>
+                  </div>
+                )}
               </div>
               <div className="video-info">
                 <h3>{show.name}</h3>
@@ -679,6 +797,7 @@ function Home({
       <VideoLibrary
         videos={videos}
         title="Your Collection"
+        groupSeries
         onRemove={onRemove}
         onEdit={onEdit}
         onToggleWatchlist={onToggleWatchlist}

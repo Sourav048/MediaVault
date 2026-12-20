@@ -110,72 +110,74 @@ public class FFmpegService {
             videoInfo.setContainerFormat(
                     getText(formatNode, "format_name", "unknown"));
 
-            for (JsonNode stream : streams) {
+            if (streams != null) {
+                for (JsonNode stream : streams) {
 
-                String type = stream.get("codec_type").asString();
+                    String type = getText(stream, "codec_type", "");
 
-                if ("video".equals(type)) {
+                    if ("video".equals(type)) {
 
-                    videoInfo.setVideoCodec(
-                            getText(stream, "codec_name", "unknown"));
+                        videoInfo.setVideoCodec(
+                                getText(stream, "codec_name", "unknown"));
 
-                    videoInfo.setVideoProfile(
-                            getText(stream, "profile", "unknown"));
+                        videoInfo.setVideoProfile(
+                                getText(stream, "profile", "unknown"));
 
-                    videoInfo.setResolution(
-                            stream.get("width").asInt() + "x"
-                                    + stream.get("height").asInt());
+                        int w = stream.path("width").asInt(0);
+                        int h = stream.path("height").asInt(0);
+                        videoInfo.setResolution(w + "x" + h);
 
-                    videoInfo.setPixelFormat(
-                            getText(stream, "pix_fmt", "unknown"));
-                }
+                        videoInfo.setPixelFormat(
+                                getText(stream, "pix_fmt", "unknown"));
+                    }
 
-                else if ("audio".equals(type)) {
+                    else if ("audio".equals(type)) {
 
-                    AudioTrackInfo audio = new AudioTrackInfo();
+                        AudioTrackInfo audio = new AudioTrackInfo();
 
-                    audio.setIndex(stream.get("index").asInt());
+                        audio.setIndex(stream.path("index").asInt(0));
 
-                    audio.setCodec(
-                            getText(stream, "codec_name", "unknown"));
+                        audio.setCodec(
+                                getText(stream, "codec_name", "unknown"));
 
-                    JsonNode tags = stream.get("tags");
+                        JsonNode tags = stream.get("tags");
 
-                    audio.setLanguage(
-                            tags == null ? "und"
-                                    : getText(tags, "language", "und"));
+                        audio.setLanguage(
+                                tags == null ? "und"
+                                        : getText(tags, "language", "und"));
 
-                    audio.setTitle(
-                            tags == null ? ""
-                                    : getText(tags, "title", ""));
+                        audio.setTitle(
+                                tags == null ? ""
+                                        : getText(tags, "title", ""));
 
-                    audio.setDefaultTrack(isDefaultTrack(stream));
+                        audio.setDefaultTrack(isDefaultTrack(stream));
 
-                    videoInfo.addAudioTrack(audio);
-                }
+                        videoInfo.addAudioTrack(audio);
+                    }
 
-                else if ("subtitle".equals(type)) {
+                    else if ("subtitle".equals(type)) {
 
-                    SubtitleTrackInfo subtitle = new SubtitleTrackInfo();
+                        SubtitleTrackInfo subtitle = new SubtitleTrackInfo();
 
-                    subtitle.setIndex(stream.get("index").asInt());
+                        subtitle.setIndex(stream.path("index").asInt(0));
 
-                    subtitle.setCodec(
-                            getText(stream, "codec_name", "unknown"));
+                        subtitle.setCodec(
+                                getText(stream, "codec_name", "unknown"));
 
-                    JsonNode tags = stream.get("tags");
+                        JsonNode tags = stream.get("tags");
 
-                    subtitle.setLanguage(
-                            tags == null ? "und"
-                                    : getText(tags, "language", "und"));
+                        subtitle.setLanguage(
+                                tags == null ? "und"
+                                        : getText(tags, "language", "und"));
 
-                    subtitle.setTitle(
-                            tags == null ? ""
-                                    : getText(tags, "title", ""));
+                        subtitle.setTitle(
+                                tags == null ? ""
+                                        : getText(tags, "title", ""));
 
-                    subtitle.setDefaultTrack(isDefaultTrack(stream));
+                        subtitle.setDefaultTrack(isDefaultTrack(stream));
 
-                    videoInfo.addSubtitleTrack(subtitle);
+                        videoInfo.addSubtitleTrack(subtitle);
+                    }
                 }
             }
 

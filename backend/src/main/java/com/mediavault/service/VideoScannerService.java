@@ -3,6 +3,7 @@ package com.mediavault.service;
 import com.mediavault.model.Video;
 import com.mediavault.repository.MediaFolderRepository;
 import com.mediavault.repository.VideoRepository;
+import com.mediavault.util.SubtitleUtils;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -42,10 +43,15 @@ public class VideoScannerService {
     @Value("${mediavault.allowed-root:}")
     private String allowedRoot;
 
+    @Value("${mediavault.thumbnail-dir}")
+    private String thumbnailDirectory;
+
     private static final Set<String> VIDEO_EXTENSIONS = Set.of(
             "mp4", "mkv", "avi", "mov", "webm",
             "mpeg", "mpg", "3gp", "wmv", "flv", "m4v"
     );
+
+    private static final Set<String> SUBTITLE_EXTENSIONS = Set.of("srt", "vtt");
 
     private static final Pattern EPISODE_PATTERN_SE =
             Pattern.compile("^(.*?)[.\\s_-]+[Ss](\\d{1,2})[Ee](\\d{1,3})\\b");
@@ -194,6 +200,7 @@ public class VideoScannerService {
 
                 if (!discoveredFiles.contains(normalizedPath)) {
 
+                    cleanupVideoAssets(video);
                     videoRepository.delete(video);
                     removed++;
 
@@ -300,11 +307,216 @@ public class VideoScannerService {
                 video.setAddedAt(Instant.now());
             }
 
-            videoRepository.save(video);
+            Video savedVideo = videoRepository.save(video);
+            attachSidecarSubtitles(savedVideo, videoPath);
 
         } catch (IOException e) {
 
             System.err.println("Could not read video: " + videoPath);
+        }
+    }
+
+    private void attachSidecarSubtitles(Video video, Path videoPath) {
+        if (video == null || video.getId() == null || thumbnailDirectory == null || thumbnailDirectory.isBlank()) {
+            return;
+        }
+        Path parentDir = videoPath.getParent();
+        if (parentDir == null || !java.nio.file.Files.isDirectory(parentDir)) {
+            return;
+        }
+
+        String videoName = videoPath.getFileName().toString();
+        int dotIdx = videoName.lastIndexOf('.');
+        String videoBase = dotIdx > 0 ? videoName.substring(0, dotIdx) : videoName;
+        String videoBaseLower = videoBase.toLowerCase(Locale.ROOT);
+
+        List<Path> candidateSubs = new java.util.ArrayList<>();
+        boolean singleVideoInParent = countVideosInDirectory(parentDir) <= 1;
+
+        collectSubtitleMatches(parentDir, videoBaseLower, false, candidateSubs);
+        for (String subFolderName : List.of("Subs", "subs", "Subtitles", "subtitles")) {
+            Path subFolder = parentDir.resolve(subFolderName);
+            if (java.nio.file.Files.isDirectory(subFolder)) {
+                collectSubtitleMatches(subFolder, videoBaseLower, singleVideoInParent, candidateSubs);
+                try (Stream<Path> nested = java.nio.file.Files.list(subFolder)) {
+                    nested.filter(java.nio.file.Files::isDirectory).forEach(dir -> {
+                        String dirLower = dir.getFileName().toString().toLowerCase(Locale.ROOT);
+                        if (singleVideoInParent || dirLower.equals(videoBaseLower) || dirLower.startsWith(videoBaseLower)) {
+                            collectSubtitleMatches(dir, videoBaseLower, true, candidateSubs);
+                        }
+                    });
+                } catch (IOException ignored) {
+                }
+            }
+        }
+
+        List<Video.SubtitleTrack> current = video.getSubtitles() == null
+                ? new java.util.ArrayList<>()
+                : new java.util.ArrayList<>(video.getSubtitles());
+
+        boolean changed = false;
+
+        // Remove sidecar tracks whose source file was deleted on disk
+        var iter = current.iterator();
+        while (iter.hasNext()) {
+            Video.SubtitleTrack existing = iter.next();
+            String src = existing.getSourcePath();
+            if (src != null && !src.isBlank()) {
+                try {
+                    if (!java.nio.file.Files.isRegularFile(Path.of(src))) {
+                        deletePathIfInsideThumbDir(existing.getFilePath());
+                        iter.remove();
+                        changed = true;
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+
+        Set<String> existingSources = new HashSet<>();
+        for (Video.SubtitleTrack track : current) {
+            if (track.getSourcePath() != null && !track.getSourcePath().isBlank()) {
+                existingSources.add(Path.of(track.getSourcePath()).toAbsolutePath().normalize().toString().toLowerCase(Locale.ROOT));
+            }
+        }
+
+        Path thumbRoot = Path.of(thumbnailDirectory).toAbsolutePath().normalize();
+        Path subDir = thumbRoot.resolve("subtitles").resolve(video.getId()).normalize();
+
+        for (Path subFile : candidateSubs) {
+            Path normalizedSub = subFile.toAbsolutePath().normalize();
+            String key = normalizedSub.toString().toLowerCase(Locale.ROOT);
+            if (existingSources.contains(key)) {
+                continue;
+            }
+            try {
+                long subSize = java.nio.file.Files.size(normalizedSub);
+                if (subSize == 0 || subSize > 10L * 1024 * 1024) {
+                    continue;
+                }
+                byte[] vttBytes = SubtitleUtils.convertToVttBytes(java.nio.file.Files.readAllBytes(normalizedSub));
+                if (!subDir.startsWith(thumbRoot)) {
+                    continue;
+                }
+                java.nio.file.Files.createDirectories(subDir);
+                String subId = java.util.UUID.randomUUID().toString().substring(0, 8);
+                Path dest = subDir.resolve(subId + ".vtt").normalize();
+                if (!dest.startsWith(subDir)) {
+                    continue;
+                }
+                java.nio.file.Files.write(dest, vttBytes);
+
+                String subFilename = normalizedSub.getFileName().toString();
+                int sDot = subFilename.lastIndexOf('.');
+                String subBase = sDot > 0 ? subFilename.substring(0, sDot) : subFilename;
+                String suffix = extractSubtitleSuffix(subBase, videoBase);
+                String lang = SubtitleUtils.inferLanguageCode(suffix);
+                String label = SubtitleUtils.formatLabel(suffix, lang);
+
+                Video.SubtitleTrack track = new Video.SubtitleTrack();
+                track.setId(subId);
+                track.setLabel(label);
+                track.setLanguage(lang);
+                track.setFilePath(dest.toString());
+                track.setSourcePath(normalizedSub.toString());
+                current.add(track);
+                existingSources.add(key);
+                changed = true;
+            } catch (IOException ignored) {
+            }
+        }
+
+        if (changed) {
+            video.setSubtitles(current);
+            videoRepository.save(video);
+        }
+    }
+
+    private int countVideosInDirectory(Path dir) {
+        try (Stream<Path> list = java.nio.file.Files.list(dir)) {
+            return (int) list.filter(java.nio.file.Files::isRegularFile)
+                    .filter(this::isVideoFile)
+                    .limit(2)
+                    .count();
+        } catch (IOException e) {
+            return 2;
+        }
+    }
+
+    private void collectSubtitleMatches(
+            Path dir,
+            String videoBaseLower,
+            boolean acceptAllInDir,
+            List<Path> out) {
+        try (Stream<Path> list = java.nio.file.Files.list(dir)) {
+            list.filter(java.nio.file.Files::isRegularFile)
+                    .filter(this::isSubtitleFile)
+                    .sorted()
+                    .forEach(file -> {
+                        if (acceptAllInDir) {
+                            out.add(file);
+                            return;
+                        }
+                        String name = file.getFileName().toString();
+                        int dot = name.lastIndexOf('.');
+                        String baseLower = (dot > 0 ? name.substring(0, dot) : name).toLowerCase(Locale.ROOT);
+                        if (baseLower.equals(videoBaseLower)) {
+                            out.add(file);
+                        } else if (baseLower.startsWith(videoBaseLower) && baseLower.length() > videoBaseLower.length()) {
+                            char next = baseLower.charAt(videoBaseLower.length());
+                            if (next == '.' || next == '_' || next == '-' || next == ' ') {
+                                out.add(file);
+                            }
+                        }
+                    });
+        } catch (IOException ignored) {
+        }
+    }
+
+    private boolean isSubtitleFile(Path file) {
+        String name = file.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        if (dot == -1) return false;
+        return SUBTITLE_EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT));
+    }
+
+    private String extractSubtitleSuffix(String subBase, String videoBase) {
+        if (subBase.equalsIgnoreCase(videoBase)) {
+            return "";
+        }
+        if (subBase.toLowerCase(Locale.ROOT).startsWith(videoBase.toLowerCase(Locale.ROOT))) {
+            return subBase.substring(videoBase.length()).replaceAll("^[._\\-\\s]+", "");
+        }
+        return subBase;
+    }
+
+    private void cleanupVideoAssets(Video video) {
+        deletePathIfInsideThumbDir(video.getCustomThumbnailPath());
+        if (video.getSubtitles() != null) {
+            for (Video.SubtitleTrack sub : video.getSubtitles()) {
+                deletePathIfInsideThumbDir(sub.getFilePath());
+            }
+        }
+        if (video.getId() != null && thumbnailDirectory != null && !thumbnailDirectory.isBlank()) {
+            try {
+                Path thumbDir = Path.of(thumbnailDirectory).toAbsolutePath().normalize();
+                java.nio.file.Files.deleteIfExists(thumbDir.resolve(video.getId() + ".jpg").normalize());
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void deletePathIfInsideThumbDir(String filePathStr) {
+        if (filePathStr == null || filePathStr.isBlank() || thumbnailDirectory == null || thumbnailDirectory.isBlank()) {
+            return;
+        }
+        try {
+            Path thumbDir = Path.of(thumbnailDirectory).toAbsolutePath().normalize();
+            Path targetPath = Path.of(filePathStr).toAbsolutePath().normalize();
+            if (targetPath.startsWith(thumbDir)) {
+                java.nio.file.Files.deleteIfExists(targetPath);
+            }
+        } catch (Exception ignored) {
         }
     }
 

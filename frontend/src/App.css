@@ -2487,6 +2487,9 @@
 
 .series-show-card {
   cursor: pointer;
+  display: block;
+  text-decoration: none;
+  color: inherit;
 }
 
 .season-tabs {
