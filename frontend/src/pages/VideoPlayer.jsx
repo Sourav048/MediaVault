@@ -446,6 +446,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
   const hideTimerRef = useRef(null);
   const tapTimerRef = useRef(null);
   const lastTapRef = useRef({ time: 0, side: null });
+  const lastTouchEndAtRef = useRef(0);
   const feedbackTimerRef = useRef(null);
   const resumeAppliedRef = useRef(false);
   const subtitleBlobUrlsRef = useRef([]);
@@ -589,6 +590,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
     (targetTime) => {
       const video = videoRef.current;
       if (!video) return;
+      setResumedFrom(0);
       const totalDur = fullDurationRef.current || video.duration || 0;
       const clamped = Math.max(
         0,
@@ -884,9 +886,11 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
   }, []);
 
   const handleTouchSurface = (event) => {
+    lastTouchEndAtRef.current = Date.now();
+
     if (
       event.target.closest(
-        ".cinema-controls, .center-controls, .settings-popover, .lock-pill, .resume-pill"
+        ".cinema-controls, .cinema-top-actions, .center-controls, .settings-popover, .lock-pill, .resume-pill, button, input, a"
       )
     ) {
       return;
@@ -917,6 +921,21 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       }
 
       lastTapRef.current = { time: now, side };
+
+      if (side === "center") {
+        clearTimeout(tapTimerRef.current);
+        setShowControls((prev) => {
+          const next = !prev;
+          if (next) {
+            scheduleHide(Boolean(videoRef.current && !videoRef.current.paused));
+          } else {
+            setSettingsOpen(false);
+            setSettingsTab("main");
+          }
+          return next;
+        });
+        return;
+      }
     }
 
     clearTimeout(tapTimerRef.current);
@@ -1556,6 +1575,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         if (saved > 5 && saved < totalDur - 8 && !inHlsOffset) {
           video.currentTime = saved;
           realCurrentTimeRef.current = saved;
+          setCurrentTime(saved);
           setResumedFrom(saved);
         }
       }
@@ -2075,6 +2095,8 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
             if (cancelled || token !== switchTokenRef.current) return;
             if (safeStart > 0.5 && (!video.duration || safeStart < video.duration - 2)) {
               video.currentTime = safeStart;
+              realCurrentTimeRef.current = safeStart;
+              setCurrentTime(safeStart);
             }
             video.playbackRate = speedRef.current;
             switchingQualityRef.current = false;
@@ -2090,6 +2112,8 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         const resolvedTier = targetTier > 0 ? targetTier : srcTier;
         hlsStartOffsetRef.current = safeStart;
         setHlsStartOffset(safeStart);
+        realCurrentTimeRef.current = safeStart;
+        setCurrentTime(safeStart);
         rawBufferedEndRef.current = 0;
         setBufferedEnd(safeStart);
         activeTierHeightRef.current = resolvedTier;
@@ -2403,6 +2427,14 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
     };
   }, [id, fetchVttSubData, showToast]);
 
+  useEffect(() => {
+    if (resumedFrom <= 0 || !playing || buffering) return;
+    const timer = setTimeout(() => {
+      setResumedFrom(0);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [resumedFrom, playing, buffering]);
+
   const effectiveDuration = fullDuration > 0 ? fullDuration : duration;
   const progress = effectiveDuration ? (currentTime / effectiveDuration) * 100 : 0;
   const bufferedProgress = effectiveDuration
@@ -2495,7 +2527,14 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           playsInline
           loop={loop}
           className={`video-fit-${fitMode}`}
-          onClick={togglePlay}
+          onClick={() => {
+            if (Date.now() - lastTouchEndAtRef.current < 550) return;
+            togglePlay();
+          }}
+          onDoubleClick={() => {
+            if (Date.now() - lastTouchEndAtRef.current < 550) return;
+            toggleFullscreen();
+          }}
         >
           {cloudSubtitles.map((sub) => (
             <track
@@ -2543,18 +2582,31 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         )}
 
         {resumedFrom > 0 && showControls && !controlsLocked && (
-          <button
-            type="button"
-            className="resume-pill"
-            onClick={() => {
-              seekTo(0);
-              setResumedFrom(0);
-              localStorage.removeItem(`mediavault_progress_${id}`);
-              showToast("Restarted");
-            }}
-          >
-            Resumed at {formatTime(resumedFrom)} · Start over
-          </button>
+          <div className="resume-pill">
+            <button
+              type="button"
+              className="resume-pill-action"
+              onClick={() => {
+                seekTo(0);
+                setResumedFrom(0);
+                localStorage.removeItem(`mediavault_progress_${id}`);
+                showToast("Restarted from beginning");
+              }}
+            >
+              <span>Resumed at {formatTime(resumedFrom)}</span>
+              <span className="resume-pill-sep">·</span>
+              <strong>Start over</strong>
+            </button>
+            <button
+              type="button"
+              className="resume-pill-close"
+              onClick={() => setResumedFrom(0)}
+              aria-label="Dismiss resume notice"
+              title="Dismiss"
+            >
+              ×
+            </button>
+          </div>
         )}
 
         {controlsLocked && showControls && (
@@ -2590,7 +2642,11 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
               onClick={() => seek(-10)}
               aria-label="Back 10 seconds"
             >
-              -10s
+              <svg viewBox="0 0 36 36" aria-hidden="true">
+                <path d="M9 9H3V3" />
+                <path d="M4 9a14 14 0 1 1-1 12" />
+                <text x="18" y="21">10</text>
+              </svg>
             </button>
 
             <button
@@ -2608,7 +2664,11 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
               onClick={() => seek(10)}
               aria-label="Forward 10 seconds"
             >
-              +10s
+              <svg viewBox="0 0 36 36" aria-hidden="true">
+                <path d="M27 9h6V3" />
+                <path d="M32 9a14 14 0 1 0 1 12" />
+                <text x="18" y="21">10</text>
+              </svg>
             </button>
           </div>
         )}
@@ -2688,6 +2748,25 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
                     setHoverSeek({ percent: pct, time: (pct / 100) * effectiveDuration });
                   }}
                   onMouseLeave={() => setHoverSeek(null)}
+                  onTouchStart={(e) => {
+                    if (!effectiveDuration || !e.touches?.[0]) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const pct = Math.max(
+                      0,
+                      Math.min(100, ((e.touches[0].clientX - rect.left) / rect.width) * 100)
+                    );
+                    setHoverSeek({ percent: pct, time: (pct / 100) * effectiveDuration });
+                  }}
+                  onTouchMove={(e) => {
+                    if (!effectiveDuration || !e.touches?.[0]) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const pct = Math.max(
+                      0,
+                      Math.min(100, ((e.touches[0].clientX - rect.left) / rect.width) * 100)
+                    );
+                    setHoverSeek({ percent: pct, time: (pct / 100) * effectiveDuration });
+                  }}
+                  onTouchEnd={() => setHoverSeek(null)}
                   onChange={(e) => {
                     seekTo(Number(e.target.value));
                   }}
@@ -2767,19 +2846,24 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
                     <Icon name={muted || volume === 0 ? "mute" : "volume"} />
                   </button>
 
-                  <input
-                    className="volume-slider desktop-only"
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value={volume}
-                    onChange={(e) => changeVolume(e.target.value)}
-                    aria-label="Volume"
-                  />
+                  <div className="volume-control-wrap desktop-only">
+                    <input
+                      className="volume-slider"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={muted ? 0 : volume}
+                      style={{ "--vol": `${muted ? 0 : Math.round(volume * 100)}%` }}
+                      onChange={(e) => changeVolume(e.target.value)}
+                      aria-label="Volume"
+                    />
+                  </div>
 
                   <span className="time-display">
-                    {formatTime(currentTime)} / {formatTime(effectiveDuration)}
+                    <span>{formatTime(currentTime)}</span>
+                    <span className="time-sep">/</span>
+                    <span className="time-total">{formatTime(effectiveDuration)}</span>
                   </span>
                 </div>
 
