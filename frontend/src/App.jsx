@@ -2577,9 +2577,19 @@ function App() {
             className="mobile-watchlist-link"
             onClick={() => setMobileMenuPath(null)}
           >
-            <UiIcon name="bookmark" size={15} />
+            <UiIcon name="bookmark" size={14} />
             <span>My List</span>
           </NavLink>
+
+          <button
+            type="button"
+            className={`mobile-lock-btn ${adminKey ? "unlocked" : ""}`}
+            onClick={adminKey ? () => lockOwner("") : unlockOwner}
+            title={adminKey ? "Owner unlocked (tap to lock)" : "Visitor mode (tap to unlock owner tools)"}
+            aria-label={adminKey ? "Lock owner access" : "Unlock owner access"}
+          >
+            <UiIcon name={adminKey ? "unlock" : "lock"} size={15} />
+          </button>
 
           <button
             type="button"
