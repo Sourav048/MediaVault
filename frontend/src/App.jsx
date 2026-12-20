@@ -1,5 +1,5 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
-import { Routes, Route, NavLink, Link, useSearchParams } from "react-router-dom";
+import { Routes, Route, NavLink, Link, useLocation, useSearchParams } from "react-router-dom";
 
 import {
   getAllVideos,
@@ -155,6 +155,180 @@ function readLocalWatchlistIds() {
   }
 }
 
+function UiIcon({ name, size = 18, className = "" }) {
+  const common = {
+    width: size,
+    height: size,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    className: className ? `ui-icon ${className}` : "ui-icon",
+    "aria-hidden": "true",
+  };
+
+  switch (name) {
+    case "home":
+      return (
+        <svg {...common}>
+          <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+        </svg>
+      );
+    case "film":
+      return (
+        <svg {...common}>
+          <rect x="2" y="4" width="20" height="16" rx="2" />
+          <path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5" />
+        </svg>
+      );
+    case "tv":
+      return (
+        <svg {...common}>
+          <rect x="2" y="7" width="20" height="14" rx="2" />
+          <path d="M16 2l-4 5-4-5" />
+        </svg>
+      );
+    case "bookmark":
+      return (
+        <svg {...common}>
+          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+        </svg>
+      );
+    case "clock":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      );
+    case "folder":
+      return (
+        <svg {...common}>
+          <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </svg>
+      );
+    case "search":
+      return (
+        <svg {...common}>
+          <circle cx="11" cy="11" r="7" />
+          <path d="M21 21l-4.35-4.35" />
+        </svg>
+      );
+    case "play":
+      return (
+        <svg {...common} fill="currentColor" stroke="none">
+          <path d="M7 4.5v15l12-7.5-12-7.5z" />
+        </svg>
+      );
+    case "plus":
+      return (
+        <svg {...common}>
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      );
+    case "check":
+      return (
+        <svg {...common}>
+          <path d="M20 6L9 17l-5-5" />
+        </svg>
+      );
+    case "close":
+      return (
+        <svg {...common}>
+          <path d="M18 6L6 18M6 6l12 12" />
+        </svg>
+      );
+    case "edit":
+      return (
+        <svg {...common}>
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        </svg>
+      );
+    case "trash":
+      return (
+        <svg {...common}>
+          <path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+        </svg>
+      );
+    case "sparkles":
+      return (
+        <svg {...common}>
+          <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+        </svg>
+      );
+    case "lock":
+      return (
+        <svg {...common}>
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+      );
+    case "unlock":
+      return (
+        <svg {...common}>
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+        </svg>
+      );
+    case "alert":
+      return (
+        <svg {...common}>
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+          <path d="M12 9v4M12 17h.01" />
+        </svg>
+      );
+    case "library":
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="6" height="16" rx="1" />
+          <rect x="10" y="4" width="6" height="16" rx="1" />
+          <path d="M17 5l4 14" />
+        </svg>
+      );
+    default:
+      return null;
+  }
+}
+
+function SmartThumbnail({ src, alt }) {
+  const [imageState, setImageState] = useState({ src: "", hidden: false, isPortrait: false });
+
+  if (!src) return null;
+  const hidden = imageState.src === src && imageState.hidden;
+  const isPortrait = imageState.src === src && imageState.isPortrait;
+  if (hidden) return null;
+
+  return (
+    <>
+      {isPortrait && (
+        <img
+          src={src}
+          alt=""
+          aria-hidden="true"
+          className="video-thumbnail-backdrop"
+          loading="lazy"
+        />
+      )}
+      <img
+        src={src}
+        alt={alt}
+        className={`video-thumbnail-image ${isPortrait ? "is-portrait" : ""}`}
+        loading="lazy"
+        onLoad={(e) => {
+          const { naturalWidth, naturalHeight } = e.currentTarget;
+          if (naturalWidth > 0 && naturalHeight > naturalWidth * 1.08) {
+            setImageState({ src, hidden: false, isPortrait: true });
+          }
+        }}
+        onError={() => setImageState({ src, hidden: true, isPortrait: false })}
+      />
+    </>
+  );
+}
+
 function VideoCard({
   video,
   index,
@@ -197,23 +371,16 @@ function VideoCard({
   if (video.size > 0) metaParts.push(formatCloudBytes(video.size));
 
   return (
-    <div className="video-card">
+    <article className="video-card">
       <div className="video-card-media">
         <Link to={`/watch/${video.id}`} className="video-card-link">
           <div className={`video-thumbnail ${gradients[index % gradients.length]}`}>
-            {thumbnailUrl && (
-              <img
-                src={thumbnailUrl}
-                alt={video.title}
-                className="video-thumbnail-image"
-                loading="lazy"
-                onError={(e) => {
-                  e.currentTarget.style.display = "none";
-                }}
-              />
-            )}
+            <SmartThumbnail src={thumbnailUrl} alt={video.title} />
+            <div className="thumbnail-vignette" aria-hidden="true" />
 
-            <span className="play-icon">▶</span>
+            <span className="play-icon" aria-hidden="true">
+              <UiIcon name="play" size={18} />
+            </span>
 
             <span className="thumbnail-category">
               {video.category || "Video"}
@@ -241,7 +408,7 @@ function VideoCard({
           title={inWatchlist ? "Remove from My List" : "Add to My List"}
           aria-label={inWatchlist ? "Remove from My List" : "Add to My List"}
         >
-          {inWatchlist ? "✓" : "+"}
+          <UiIcon name={inWatchlist ? "check" : "plus"} size={14} />
         </button>
 
         {showResumeMeta && onDismissProgress && (
@@ -252,15 +419,15 @@ function VideoCard({
             title="Clear from Continue Watching"
             aria-label="Clear from Continue Watching"
           >
-            ×
+            <UiIcon name="close" size={13} />
           </button>
         )}
       </div>
 
       <Link to={`/watch/${video.id}`} className="video-card-link">
         <div className="video-info">
-          <h3>{video.title}</h3>
-          <p>
+          <h3 title={video.title}>{video.title}</h3>
+          <p className="video-meta-line">
             {showResumeMeta && savedProgress > 5
               ? totalDur > savedProgress
                 ? `Resume · ${formatDurationShort(totalDur - savedProgress)} left`
@@ -279,7 +446,8 @@ function VideoCard({
               onClick={() => onEdit(video)}
               title="Edit details & poster"
             >
-              Edit
+              <UiIcon name="edit" size={13} />
+              <span>Edit</span>
             </button>
           )}
           <button
@@ -288,11 +456,12 @@ function VideoCard({
             onClick={() => onRemove(video)}
             title="Remove from library"
           >
-            Remove
+            <UiIcon name="trash" size={13} />
+            <span>Remove</span>
           </button>
         </div>
       )}
-    </div>
+    </article>
   );
 }
 
@@ -368,10 +537,12 @@ function VideoLibrary({
   isInWatchlist,
   isOwner,
   groupSeries = false,
+  showCategoryFilter = false,
   emptyTitle = "No videos found",
   emptyHint = "Your collection is waiting for something to play.",
 }) {
   const [sortBy, setSortBy] = useState("newest");
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const gradients = [
     "gradient-purple",
     "gradient-blue",
@@ -380,15 +551,20 @@ function VideoLibrary({
     "gradient-green",
   ];
 
+  const filteredByChip = useMemo(() => {
+    if (!showCategoryFilter || categoryFilter === "all") return videos;
+    return videos.filter((v) => v.category === categoryFilter);
+  }, [videos, showCategoryFilter, categoryFilter]);
+
   const entries = useMemo(() => {
     if (!groupSeries) {
-      return sortVideosList(videos, sortBy).map((video) => ({
+      return sortVideosList(filteredByChip, sortBy).map((video) => ({
         kind: "video",
         id: video.id,
         video,
       }));
     }
-    const nonSeries = videos
+    const nonSeries = filteredByChip
       .filter((v) => v.category !== "Series")
       .map((video) => ({
         kind: "video",
@@ -399,7 +575,7 @@ function VideoLibrary({
         releaseYear: video.releaseYear,
         video,
       }));
-    const seriesShows = buildSeriesShows(videos.filter((v) => v.category === "Series")).map(
+    const seriesShows = buildSeriesShows(filteredByChip.filter((v) => v.category === "Series")).map(
       (show) => ({
         kind: "series",
         id: `series:${show.name}`,
@@ -411,13 +587,13 @@ function VideoLibrary({
       })
     );
     return sortVideosList([...nonSeries, ...seriesShows], sortBy);
-  }, [videos, sortBy, groupSeries]);
+  }, [filteredByChip, sortBy, groupSeries]);
 
   const seriesCount = groupSeries ? entries.filter((e) => e.kind === "series").length : 0;
   const computedSubtitle = subtitle || (
     groupSeries && seriesCount > 0
-      ? `${entries.length} title(s) · ${videos.length} total video(s)`
-      : `${videos.length} video(s) in this view`
+      ? `${entries.length} title(s) · ${filteredByChip.length} total video(s)`
+      : `${filteredByChip.length} video(s) in this view`
   );
 
   return (
@@ -428,27 +604,52 @@ function VideoLibrary({
           <p>{computedSubtitle}</p>
         </div>
 
-        {entries.length > 1 && (
+        {(entries.length > 1 || showCategoryFilter) && (
           <div className="library-controls">
-            <select
-              className="library-sort-select"
-              aria-label="Sort videos"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-            >
-              <option value="newest">Newest First</option>
-              <option value="title_asc">Title A–Z</option>
-              <option value="title_desc">Title Z–A</option>
-              <option value="size_desc">Largest Size</option>
-              <option value="year_desc">Release Year</option>
-            </select>
+            {showCategoryFilter && (
+              <div className="filter-pills" role="tablist" aria-label="Filter collection">
+                {[
+                  { id: "all", label: "All" },
+                  { id: "Movies", label: "Movies" },
+                  { id: "Series", label: "Series" },
+                ].map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={categoryFilter === chip.id}
+                    className={`filter-pill ${categoryFilter === chip.id ? "active" : ""}`}
+                    onClick={() => setCategoryFilter(chip.id)}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {entries.length > 1 && (
+              <select
+                className="library-sort-select"
+                aria-label="Sort videos"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+              >
+                <option value="newest">Newest First</option>
+                <option value="title_asc">Title A–Z</option>
+                <option value="title_desc">Title Z–A</option>
+                <option value="size_desc">Largest Size</option>
+                <option value="year_desc">Release Year</option>
+              </select>
+            )}
           </div>
         )}
       </div>
 
       {entries.length === 0 ? (
         <div className="empty-state">
-          <span>🎬</span>
+          <div className="empty-icon-wrap">
+            <UiIcon name="film" size={28} />
+          </div>
           <h3>{emptyTitle}</h3>
           <p>{emptyHint}</p>
         </div>
@@ -469,18 +670,11 @@ function VideoLibrary({
                   className="video-card series-show-card"
                 >
                   <div className={`video-thumbnail ${gradients[index % gradients.length]}`}>
-                    {show.coverUrl && (
-                      <img
-                        src={show.coverUrl}
-                        alt={show.name}
-                        className="video-thumbnail-image"
-                        loading="lazy"
-                        onError={(e) => {
-                          e.currentTarget.style.display = "none";
-                        }}
-                      />
-                    )}
-                    <span className="play-icon">📺</span>
+                    <SmartThumbnail src={show.coverUrl} alt={show.name} />
+                    <div className="thumbnail-vignette" aria-hidden="true" />
+                    <span className="play-icon" aria-hidden="true">
+                      <UiIcon name="tv" size={18} />
+                    </span>
                     <span className="thumbnail-category">Series</span>
                     {show.qualityBadge && (
                       <div className="thumbnail-badges-right">
@@ -489,8 +683,8 @@ function VideoLibrary({
                     )}
                   </div>
                   <div className="video-info">
-                    <h3>{show.name}</h3>
-                    <p>{metaParts.join(" · ")}</p>
+                    <h3 title={show.name}>{show.name}</h3>
+                    <p className="video-meta-line">{metaParts.join(" · ")}</p>
                   </div>
                 </Link>
               );
@@ -574,7 +768,8 @@ function SeriesLibrary({
               to={`/watch/${activeShow.firstEpisode.id}`}
               className="primary-button"
             >
-              ▶ &nbsp; Play S{activeShow.firstEpisode.seasonNumber || 1} E{activeShow.firstEpisode.episodeNumber || 1}
+              <UiIcon name="play" size={14} />
+              <span>Play S{activeShow.firstEpisode.seasonNumber || 1} E{activeShow.firstEpisode.episodeNumber || 1}</span>
             </Link>
           )}
         </div>
@@ -630,7 +825,9 @@ function SeriesLibrary({
 
       {shows.length === 0 ? (
         <div className="empty-state">
-          <span>📺</span>
+          <div className="empty-icon-wrap">
+            <UiIcon name="tv" size={28} />
+          </div>
           <h3>No series found</h3>
           <p>Upload episodes with names like Show.Name.S01E01.mp4 or mark Category as Series.</p>
         </div>
@@ -651,18 +848,11 @@ function SeriesLibrary({
               }}
             >
               <div className={`video-thumbnail gradient-${["purple", "blue", "pink", "orange", "green"][index % 5]}`}>
-                {show.coverUrl && (
-                  <img
-                    src={show.coverUrl}
-                    alt={show.name}
-                    className="video-thumbnail-image"
-                    loading="lazy"
-                    onError={(e) => {
-                      e.currentTarget.style.display = "none";
-                    }}
-                  />
-                )}
-                <span className="play-icon">📺</span>
+                <SmartThumbnail src={show.coverUrl} alt={show.name} />
+                <div className="thumbnail-vignette" aria-hidden="true" />
+                <span className="play-icon" aria-hidden="true">
+                  <UiIcon name="tv" size={18} />
+                </span>
                 <span className="thumbnail-category">{show.episodes.length} Ep{show.episodes.length === 1 ? "" : "s"}</span>
                 {show.qualityBadge && (
                   <div className="thumbnail-badges-right">
@@ -671,8 +861,8 @@ function SeriesLibrary({
                 )}
               </div>
               <div className="video-info">
-                <h3>{show.name}</h3>
-                <p>{show.seasons.length} Season(s) · Click to browse</p>
+                <h3 title={show.name}>{show.name}</h3>
+                <p className="video-meta-line">{show.seasons.length} Season(s) · Click to browse</p>
               </div>
             </div>
           ))}
@@ -691,8 +881,6 @@ function Home({
   onDismissProgress,
   isOwner,
 }) {
-  const featured = videos[0];
-
   const continueWatching = useMemo(() => {
     return videos
       .filter((v) => {
@@ -710,39 +898,109 @@ function Home({
       .slice(0, 8);
   }, [videos]);
 
+  const featured = useMemo(() => {
+    if (continueWatching.length > 0) return continueWatching[0];
+    return videos.find((v) => getThumbnailUrl(v)) || videos[0] || null;
+  }, [continueWatching, videos]);
+
+  const featuredThumb = featured ? getThumbnailUrl(featured) : "";
+  const featuredQuality = featured ? formatQualityBadge(featured.videoHeight, featured.videoWidth) : "";
+  const featuredDuration = featured ? formatDurationShort(featured.durationSeconds) : "";
+  const featuredSaved = featured ? getSavedProgressSeconds(featured) : 0;
+  const featuredInWatchlist = featured ? isInWatchlist(featured) : false;
+
+  const totalSeriesShows = useMemo(
+    () => buildSeriesShows(videos.filter((v) => v.category === "Series")).length,
+    [videos]
+  );
+
   return (
     <>
-      <section className="hero">
+      <section className={`hero ${featuredThumb ? "hero-with-media" : ""}`}>
+        {featuredThumb && (
+          <img
+            src={featuredThumb}
+            alt=""
+            aria-hidden="true"
+            className="hero-backdrop-image"
+          />
+        )}
+        <div className="hero-scrim" aria-hidden="true" />
+
         <div className="hero-content">
-          <span className="eyebrow">YOUR PERSONAL STREAMING SPACE</span>
+          <span className="eyebrow">
+            {featuredSaved > 5 ? "PICK UP WHERE YOU LEFT OFF" : featured ? "FEATURED IN YOUR VAULT" : "YOUR PERSONAL STREAMING SPACE"}
+          </span>
 
           <h2>
-            Your entertainment.
-            <br />
-            Your universe.
+            {featured ? (
+              featured.title
+            ) : (
+              <>
+                Your entertainment.
+                <br />
+                Your universe.
+              </>
+            )}
           </h2>
 
-          <p>
-            One home for every movie, every episode and every story.
+          {featured && (
+            <div className="hero-meta-pills">
+              {featured.releaseYear && <span className="hero-pill">{featured.releaseYear}</span>}
+              {featured.category && <span className="hero-pill">{featured.category}</span>}
+              {featuredQuality && <span className="hero-pill accent">{featuredQuality}</span>}
+              {featuredDuration && <span className="hero-pill">{featuredDuration}</span>}
+            </div>
+          )}
+
+          <p className="hero-synopsis">
+            {featured?.description
+              ? featured.description
+              : "One private cinema for every movie, every series episode, and every story across your laptop and cloud."}
           </p>
 
           {featured && (
-            <Link to={`/watch/${featured.id}`} className="primary-button">
-              ▶ &nbsp; Start Watching
-            </Link>
+            <div className="hero-actions">
+              <Link to={`/watch/${featured.id}`} className="primary-button">
+                <UiIcon name="play" size={14} />
+                <span>{featuredSaved > 5 ? "Resume Watching" : "Watch Now"}</span>
+              </Link>
+              <button
+                type="button"
+                className={`secondary-glass-button ${featuredInWatchlist ? "active" : ""}`}
+                onClick={() => onToggleWatchlist(featured)}
+              >
+                <UiIcon name={featuredInWatchlist ? "check" : "plus"} size={15} />
+                <span>{featuredInWatchlist ? "In My List" : "My List"}</span>
+              </button>
+            </div>
           )}
         </div>
 
-        <div className="hero-decoration">
-          <div className="hero-orbit orbit-one" />
-          <div className="hero-orbit orbit-two" />
-          <div className="hero-symbol">▶</div>
-        </div>
+        {featuredThumb ? (
+          <Link to={`/watch/${featured.id}`} className="hero-showcase-card" aria-label={`Watch ${featured.title}`}>
+            <SmartThumbnail src={featuredThumb} alt={featured.title} />
+            <div className="thumbnail-vignette" aria-hidden="true" />
+            <span className="hero-showcase-play" aria-hidden="true">
+              <UiIcon name="play" size={22} />
+            </span>
+          </Link>
+        ) : (
+          <div className="hero-decoration" aria-hidden="true">
+            <div className="hero-orbit orbit-one" />
+            <div className="hero-orbit orbit-two" />
+            <div className="hero-symbol">
+              <UiIcon name="play" size={28} />
+            </div>
+          </div>
+        )}
       </section>
 
       <div className="stats-grid">
         <div className="stat-card">
-          <span className="stat-icon">🎬</span>
+          <span className="stat-icon">
+            <UiIcon name="library" size={20} />
+          </span>
           <div>
             <h3>{videos.length}</h3>
             <p>Total Videos</p>
@@ -750,7 +1008,9 @@ function Home({
         </div>
 
         <div className="stat-card">
-          <span className="stat-icon">🎞️</span>
+          <span className="stat-icon">
+            <UiIcon name="film" size={20} />
+          </span>
           <div>
             <h3>{videos.filter((v) => v.category === "Movies").length}</h3>
             <p>Movies</p>
@@ -758,10 +1018,12 @@ function Home({
         </div>
 
         <div className="stat-card">
-          <span className="stat-icon">📺</span>
+          <span className="stat-icon">
+            <UiIcon name="tv" size={20} />
+          </span>
           <div>
-            <h3>{videos.filter((v) => v.category === "Series").length}</h3>
-            <p>Series</p>
+            <h3>{totalSeriesShows}</h3>
+            <p>TV Shows ({videos.filter((v) => v.category === "Series").length} Ep{videos.filter((v) => v.category === "Series").length === 1 ? "" : "s"})</p>
           </div>
         </div>
       </div>
@@ -798,6 +1060,7 @@ function Home({
         videos={videos}
         title="Your Collection"
         groupSeries
+        showCategoryFilter
         onRemove={onRemove}
         onEdit={onEdit}
         onToggleWatchlist={onToggleWatchlist}
@@ -2045,7 +2308,9 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
               <div className="folder-list">
                 {folders.map((folder) => (
                   <div className="folder-item" key={folder.id}>
-                    <div className="folder-icon">📁</div>
+                    <div className="folder-icon">
+                      <UiIcon name="folder" size={20} />
+                    </div>
                     <div className="folder-info">
                       <h4>{folder.name}</h4>
                       <p>{folder.path}</p>
@@ -2073,6 +2338,8 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
 }
 
 function App() {
+  const location = useLocation();
+  const searchInputRef = useRef(null);
   const [videos, setVideos] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -2085,6 +2352,23 @@ function App() {
     () => (localStorage.getItem("mediavault_admin_key") || "").trim()
   );
   const [authError, setAuthError] = useState("");
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (
+        e.key === "/" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "")
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
   const refreshVideos = async () => {
     const data = await getAllVideos();
@@ -2239,6 +2523,19 @@ function App() {
     (a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0)
   );
 
+  const routeHeader = useMemo(() => {
+    const path = location.pathname;
+    if (path === "/movies") return { eyebrow: "CINEMA VAULT", title: "Movies" };
+    if (path === "/series") return { eyebrow: "EPISODES & SEASONS", title: "TV Series" };
+    if (path === "/my-list") return { eyebrow: "SAVED FOR LATER", title: "My List" };
+    if (path === "/recently-added") return { eyebrow: "FRESH ADDITIONS", title: "Recently Added" };
+    if (path === "/manage-library") return { eyebrow: "ADMINISTRATION", title: "Manage Library" };
+    if (path.startsWith("/watch/")) return { eyebrow: "THEATER MODE", title: "Now Playing" };
+    return { eyebrow: "YOUR PERSONAL LIBRARY", title: "Explore your collection" };
+  }, [location.pathname]);
+
+  const isWatching = location.pathname.startsWith("/watch/");
+
   return (
     <div className="app">
       <aside className="sidebar">
@@ -2249,43 +2546,52 @@ function App() {
           </span>
         </Link>
 
-        <div className="nav-label">MENU</div>
+        <div className="nav-label">DISCOVER</div>
 
         <nav>
           <NavLink to="/" end>
-            <span>⌂</span> Home
+            <UiIcon name="home" size={17} />
+            <span>Home</span>
           </NavLink>
 
           <NavLink to="/movies">
-            <span>▣</span> Movies
+            <UiIcon name="film" size={17} />
+            <span>Movies</span>
           </NavLink>
 
           <NavLink to="/series">
-            <span>▤</span> Series
+            <UiIcon name="tv" size={17} />
+            <span>Series</span>
           </NavLink>
 
           <NavLink to="/my-list">
-            <span>♥</span> My List
+            <UiIcon name="bookmark" size={17} />
+            <span>My List</span>
           </NavLink>
 
           <NavLink to="/recently-added">
-            <span>◷</span> Recently Added
+            <UiIcon name="clock" size={17} />
+            <span>Recently Added</span>
           </NavLink>
 
           <NavLink to="/manage-library">
-            <span>📁</span> Manage Library
+            <UiIcon name="folder" size={17} />
+            <span>Manage Library</span>
           </NavLink>
         </nav>
 
         <div className="sidebar-bottom">
           <div className="sidebar-note">
-            <span>✦</span>
-            <p>Your media. Your space. Your rules.</p>
+            <span className="sidebar-note-icon">
+              <UiIcon name="sparkles" size={17} />
+            </span>
+            <p>Your private hybrid cinema. Local speed meets cloud access.</p>
           </div>
 
           {adminKey && (
-            <button className="remove-video-button" onClick={() => lockOwner("")}>
-              Lock Owner Access
+            <button type="button" className="sidebar-lock-btn" onClick={() => lockOwner("")}>
+              <UiIcon name="lock" size={14} />
+              <span>Lock Owner Access</span>
             </button>
           )}
 
@@ -2293,47 +2599,89 @@ function App() {
         </div>
       </aside>
 
-      <main className="main-content">
-        <header className="topbar">
-          <div>
-            <p className="topbar-label">YOUR PERSONAL LIBRARY</p>
-            <h1>Explore your collection</h1>
-          </div>
-
-          <div className="topbar-right">
-            <div className="search-box">
-              <span>🔍</span>
-              <input
-                type="text"
-                placeholder="Search titles, shows, years..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-              {searchQuery && (
-                <button onClick={() => setSearchQuery("")}>×</button>
-              )}
+      <main className={`main-content ${isWatching ? "is-watch-route" : ""}`}>
+        {!isWatching && (
+          <header className="topbar">
+            <div>
+              <p className="topbar-label">{routeHeader.eyebrow}</p>
+              <h1>{routeHeader.title}</h1>
             </div>
 
-            <div className="profile">MV</div>
-          </div>
-        </header>
+            <div className="topbar-right">
+              <div className="search-box">
+                <UiIcon name="search" size={16} className="search-icon" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="Search titles, shows, years..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setSearchQuery("");
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <UiIcon name="close" size={14} />
+                  </button>
+                ) : (
+                  <kbd className="search-kbd" aria-hidden="true">/</kbd>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className={`owner-status-pill ${adminKey ? "unlocked" : ""}`}
+                onClick={adminKey ? () => lockOwner("") : unlockOwner}
+                title={adminKey ? "Owner unlocked (click to lock)" : "Visitor mode (click to unlock owner tools)"}
+              >
+                <UiIcon name={adminKey ? "unlock" : "lock"} size={14} />
+                <span>{adminKey ? "Owner" : "Guest"}</span>
+              </button>
+
+              <div className="profile" title="MediaVault">MV</div>
+            </div>
+          </header>
+        )}
 
         {loading ? (
-          <div className="empty-state" role="status" aria-live="polite">
-            <div className="loading-spinner" aria-hidden="true" />
-            <h3>Loading your library...</h3>
-            <p>
+          <div className="loading-skeleton-wrap" role="status" aria-live="polite">
+            <div className="skeleton-hero shimmer" />
+            <div className="skeleton-stats">
+              <div className="skeleton-stat shimmer" />
+              <div className="skeleton-stat shimmer" />
+              <div className="skeleton-stat shimmer" />
+            </div>
+            <div className="video-grid">
+              {[0, 1, 2, 3].map((n) => (
+                <div key={n} className="skeleton-card">
+                  <div className="skeleton-thumb shimmer" />
+                  <div className="skeleton-line lg shimmer" />
+                  <div className="skeleton-line sm shimmer" />
+                </div>
+              ))}
+            </div>
+            <p className="loading-status-note">
               {slowWake
                 ? "Waking up the cloud server — this can take up to 60 seconds on a cold start."
-                : "Fetching your videos from cloud storage."}
+                : "Loading your personal library..."}
             </p>
           </div>
         ) : loadError ? (
           <div className="empty-state error-state">
-            <span>⚠</span>
+            <div className="empty-icon-wrap danger">
+              <UiIcon name="alert" size={28} />
+            </div>
             <h3>Connection problem</h3>
             <p>{loadError}</p>
-            <button className="primary-button" onClick={() => window.location.reload()}>
+            <button type="button" className="primary-button" onClick={() => window.location.reload()}>
               Try Again
             </button>
           </div>

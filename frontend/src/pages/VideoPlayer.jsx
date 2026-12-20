@@ -8,6 +8,7 @@ import {
   startHlsPlayback,
   deleteHlsSession,
   isCloudId,
+  resolveCloudUrl,
   resolveMediaUrl,
   uploadVideoSubtitle,
   deleteVideoSubtitle,
@@ -2450,6 +2451,15 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         </div>
 
         <div className="cinema-badges">
+          {videoMeta?.releaseYear && (
+            <span className="playback-badge">{videoMeta.releaseYear}</span>
+          )}
+          {videoMeta?.category === "Series" && (videoMeta?.seasonNumber || videoMeta?.episodeNumber) && (
+            <span className="playback-badge">
+              {videoMeta.seasonNumber ? `S${videoMeta.seasonNumber}` : ""}
+              {videoMeta.episodeNumber ? `E${videoMeta.episodeNumber}` : ""}
+            </span>
+          )}
           {videoMeta?.category && (
             <span className="playback-badge">{videoMeta.category}</span>
           )}
