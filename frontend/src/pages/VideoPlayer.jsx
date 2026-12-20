@@ -188,6 +188,75 @@ function formatSubtitleLabel(track, index) {
 
 const SPEED_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
+const SUBTITLE_SIZES = [
+  { id: "sm", label: "Small" },
+  { id: "md", label: "Normal" },
+  { id: "lg", label: "Large" },
+  { id: "xl", label: "XL" },
+];
+
+function decodeCueEntities(text) {
+  return String(text || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, " ");
+}
+
+function renderCueInlineNodes(line, keyPrefix) {
+  const tokenRe = /(<\/?(?:i|b|u)\b[^>]*>|<[^>]+>)/gi;
+  const parts = line.split(tokenRe);
+  const stack = [];
+  const output = [];
+  let keyIdx = 0;
+
+  parts.forEach((part) => {
+    if (!part) return;
+    const openMatch = part.match(/^<(i|b|u)\b[^>]*>$/i);
+    if (openMatch) {
+      stack.push(openMatch[1].toLowerCase());
+      return;
+    }
+    const closeMatch = part.match(/^<\/(i|b|u)\s*>$/i);
+    if (closeMatch) {
+      const idx = stack.lastIndexOf(closeMatch[1].toLowerCase());
+      if (idx >= 0) stack.splice(idx, 1);
+      return;
+    }
+    if (part.startsWith("<") && part.endsWith(">")) {
+      return;
+    }
+    let node = decodeCueEntities(part);
+    for (let s = stack.length - 1; s >= 0; s--) {
+      const tag = stack[s];
+      if (tag === "i") node = <em key={`${keyPrefix}-i-${keyIdx++}`}>{node}</em>;
+      else if (tag === "b") node = <strong key={`${keyPrefix}-b-${keyIdx++}`}>{node}</strong>;
+      else if (tag === "u") node = <u key={`${keyPrefix}-u-${keyIdx++}`}>{node}</u>;
+    }
+    output.push(<span key={`${keyPrefix}-t-${keyIdx++}`}>{node}</span>);
+  });
+
+  return output;
+}
+
+function renderCueLines(rawText) {
+  const cleaned = String(rawText || "")
+    .replace(/\{\\[^}]*\}/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .trim();
+  if (!cleaned) return null;
+  const lines = cleaned.split("\n");
+  return lines.map((line, idx) => (
+    <span key={idx}>
+      {idx > 0 && <br />}
+      {renderCueInlineNodes(line, `l${idx}`)}
+    </span>
+  ));
+}
+
 const PICTURE_PRESETS = [
   { id: "normal", label: "Standard" },
   { id: "cinema", label: "Cinema" },
@@ -451,7 +520,12 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
   const [cloudSubtitles, setCloudSubtitles] = useState([]);
   const [hlsSubtitles, setHlsSubtitles] = useState([]);
   const [activeSubtitle, setActiveSubtitle] = useState("off");
+  const [activeCues, setActiveCues] = useState([]);
+  const [subtitleSize, setSubtitleSize] = useState(
+    () => localStorage.getItem("mediavault_subtitle_size") || "md"
+  );
   const [subUploading, setSubUploading] = useState(false);
+  const nativeVideoFullscreenRef = useRef(false);
 
   const [cloudAudioTracks, setCloudAudioTracks] = useState([]);
   const [hlsAudioTracks, setHlsAudioTracks] = useState([]);
@@ -874,11 +948,47 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
     }
   }, [id]);
 
+  const readActiveCues = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || activeSubtitle === "off" || nativeVideoFullscreenRef.current) {
+      setActiveCues((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const tracks = video.textTracks;
+    if (!tracks || tracks.length === 0) {
+      setActiveCues((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const collected = [];
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
+      if (t.mode !== "hidden" && t.mode !== "showing") continue;
+      const cues = t.activeCues;
+      if (!cues) continue;
+      for (let j = 0; j < cues.length; j++) {
+        const text = String(cues[j]?.text || "").trim();
+        if (text && !collected.includes(text)) {
+          collected.push(text);
+        }
+      }
+    }
+
+    setActiveCues((prev) => {
+      if (prev.length === collected.length && prev.every((v, idx) => v === collected[idx])) {
+        return prev;
+      }
+      return collected;
+    });
+  }, [activeSubtitle]);
+
   const syncTextTracks = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
 
     if (hlsRef.current && hlsSubtitles.length > 0) {
+      hlsRef.current.subtitleDisplay = false;
       if (String(activeSubtitle).startsWith("hls:")) {
         hlsRef.current.subtitleTrack = Number(String(activeSubtitle).slice(4));
       } else {
@@ -888,28 +998,68 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
 
     const tracks = video.textTracks;
     if (!tracks) return;
+    const activeMode = nativeVideoFullscreenRef.current ? "showing" : "hidden";
     const activeCloudIdx = cloudSubtitles.findIndex((s) => s.id === activeSubtitle);
+    const activeHlsObj = String(activeSubtitle).startsWith("hls:")
+      ? hlsSubtitles.find((s) => `hls:${s.index}` === activeSubtitle)
+      : null;
+
     for (let i = 0; i < tracks.length; i++) {
       const t = tracks[i];
-      if (hlsSubtitles.length === 0 && tracks.length === cloudSubtitles.length) {
-        t.mode = i === activeCloudIdx ? "showing" : "disabled";
+      if (activeSubtitle === "off") {
+        t.mode = "disabled";
+      } else if (activeHlsObj) {
+        const matchesHls =
+          (activeHlsObj.name && t.label === activeHlsObj.name) ||
+          (activeHlsObj.lang && t.language === activeHlsObj.lang);
+        t.mode = matchesHls ? activeMode : "disabled";
+      } else if (hlsSubtitles.length === 0 && tracks.length === cloudSubtitles.length) {
+        t.mode = i === activeCloudIdx ? activeMode : "disabled";
       } else {
         const activeSubObj = activeCloudIdx >= 0 ? cloudSubtitles[activeCloudIdx] : null;
         const matches =
           Boolean(activeSubObj) && t.label === (activeSubObj.label || "Subtitles");
-        t.mode = matches ? "showing" : "disabled";
+        t.mode = matches ? activeMode : "disabled";
       }
     }
-  }, [activeSubtitle, cloudSubtitles, hlsSubtitles]);
+
+    readActiveCues();
+  }, [activeSubtitle, cloudSubtitles, hlsSubtitles, readActiveCues]);
 
   useEffect(() => {
     syncTextTracks();
     const video = videoRef.current;
     const tracks = video?.textTracks;
-    if (!tracks?.addEventListener) return;
-    tracks.addEventListener("addtrack", syncTextTracks);
-    return () => tracks.removeEventListener("addtrack", syncTextTracks);
-  }, [syncTextTracks]);
+    if (!tracks) return;
+
+    const attached = [];
+    const bindTrackListeners = () => {
+      for (let i = 0; i < tracks.length; i++) {
+        const t = tracks[i];
+        if (!attached.includes(t)) {
+          t.addEventListener?.("cuechange", readActiveCues);
+          attached.push(t);
+        }
+      }
+    };
+
+    const handleTrackChange = () => {
+      bindTrackListeners();
+      syncTextTracks();
+    };
+
+    bindTrackListeners();
+    tracks.addEventListener?.("addtrack", handleTrackChange);
+    tracks.addEventListener?.("removetrack", handleTrackChange);
+    video.addEventListener?.("seeked", readActiveCues);
+
+    return () => {
+      tracks.removeEventListener?.("addtrack", handleTrackChange);
+      tracks.removeEventListener?.("removetrack", handleTrackChange);
+      video.removeEventListener?.("seeked", readActiveCues);
+      attached.forEach((t) => t.removeEventListener?.("cuechange", readActiveCues));
+    };
+  }, [readActiveCues, syncTextTracks]);
 
   const audioOptions = useMemo(() => {
     if (hlsAudioTracks.length > 0) {
@@ -1588,8 +1738,16 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       });
     };
 
-    const onWebkitBeginFs = () => setFullscreen(true);
-    const onWebkitEndFs = () => setFullscreen(false);
+    const onWebkitBeginFs = () => {
+      nativeVideoFullscreenRef.current = true;
+      setFullscreen(true);
+      syncTextTracks();
+    };
+    const onWebkitEndFs = () => {
+      nativeVideoFullscreenRef.current = false;
+      setFullscreen(false);
+      syncTextTracks();
+    };
 
     // Smooth playback auto-upgrade check (Auto mode only)
     const upgradeCheckInterval = setInterval(() => {
@@ -1957,6 +2115,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
             maxBufferLength: 16,
             maxMaxBufferLength: 32,
           });
+          hls.subtitleDisplay = false;
           hlsRef.current = hls;
 
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -2183,6 +2342,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
             maxBufferLength: 15,
             maxMaxBufferLength: 30,
           });
+          hls.subtitleDisplay = false;
           hlsRef.current = hls;
 
           hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
@@ -2353,9 +2513,9 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
         ref={containerRef}
         className={`cinema-player ${
           showControls ? "controls-visible" : "controls-hidden"
-        } ${fullscreen ? "cinema-fullscreen" : ""} ${
+        } ${controlsLocked ? "controls-locked" : ""} ${fullscreen ? "cinema-fullscreen" : ""} ${
           pseudoFullscreen ? "cinema-pseudo-fullscreen" : ""
-        } preset-${picturePreset}`}
+        } preset-${picturePreset} sub-size-${subtitleSize}`}
         onMouseMove={resetHideTimer}
         onMouseLeave={() => {
           if (playing && !settingsOpen) {
@@ -2379,6 +2539,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
               label={sub.label || "Subtitles"}
               srcLang={sub.language || "und"}
               src={sub.blobUrl}
+              onLoad={syncTextTracks}
             />
           ))}
         </video>
@@ -2389,6 +2550,20 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           preload="auto"
           style={{ display: "none" }}
         />
+
+        {activeSubtitle !== "off" && activeCues.length > 0 && (
+          <div className="cinema-subtitles-layer" aria-live="off">
+            {activeCues.map((cueText, idx) => {
+              const content = renderCueLines(cueText);
+              if (!content) return null;
+              return (
+                <div key={`${idx}-${cueText}`} className="cinema-subtitle-cue-wrap">
+                  <span className="cinema-subtitle-cue">{content}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {feedbackToast && (
           <div className="seek-feedback" aria-live="polite">
@@ -2885,6 +3060,26 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
                                 <p>No subtitle tracks found for this video.</p>
                               </div>
                             )}
+
+                            <div className="sub-size-section">
+                              <span className="sub-size-label">Text Size</span>
+                              <div className="sub-size-row">
+                                {SUBTITLE_SIZES.map((sz) => (
+                                  <button
+                                    key={sz.id}
+                                    type="button"
+                                    className={`sub-size-chip ${subtitleSize === sz.id ? "active" : ""}`}
+                                    onClick={() => {
+                                      setSubtitleSize(sz.id);
+                                      localStorage.setItem("mediavault_subtitle_size", sz.id);
+                                      showToast(`Subtitle size: ${sz.label}`);
+                                    }}
+                                  >
+                                    {sz.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
 
                             {isOwner && (
                               <div className="sub-upload-wrap">
