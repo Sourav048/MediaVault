@@ -5,6 +5,7 @@ import {
   getAllVideos,
   getAllFolders,
   registerFolder,
+  deleteFolder,
   scanVideos,
   deleteVideo,
   uploadCloudVideo,
@@ -1491,13 +1492,32 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     }
   };
 
+  const handleDeleteFolder = async (folder) => {
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      await deleteFolder(folder.id);
+      await Promise.all([loadFolders(), onScanComplete(), loadLocalStorage()]);
+      setMessage(`Removed folder "${folder.name}" from registered folders.`);
+    } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Owner key was rejected (401). Please enter your current owner key.");
+        return;
+      }
+      setError(err.response?.data?.message || err.response?.data?.detail || "Could not remove folder.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleScan = async () => {
     setBusy(true);
     setMessage("Scanning registered folders. Please wait...");
     setError("");
     try {
       const result = await scanVideos();
-      await Promise.all([onScanComplete(), loadLocalStorage()]);
+      await Promise.all([onScanComplete(), loadLocalStorage(), loadFolders()]);
       setMessage(result || "Library scan completed successfully.");
     } catch (err) {
       setError(err.response?.data?.detail || "Library scanning failed. Check the backend.");
@@ -1907,10 +1927,18 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
                 {folders.map((folder) => (
                   <div className="folder-item" key={folder.id}>
                     <div className="folder-icon">📁</div>
-                    <div>
+                    <div className="folder-info">
                       <h4>{folder.name}</h4>
                       <p>{folder.path}</p>
                     </div>
+                    <button
+                      type="button"
+                      className="remove-video-button folder-remove-btn"
+                      onClick={() => handleDeleteFolder(folder)}
+                      disabled={busy}
+                    >
+                      Remove
+                    </button>
                   </div>
                 ))}
               </div>

@@ -718,6 +718,17 @@
   font-size: 25px;
 }
 
+.folder-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.folder-remove-btn {
+  width: auto;
+  flex-shrink: 0;
+  padding: 8px 14px;
+}
+
 .folder-item h4 {
   margin: 0 0 6px;
   font-size: 13px;

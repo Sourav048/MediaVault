@@ -29,6 +29,12 @@ public class FolderController {
         return folderService.getAllFolders();
     }
 
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteFolder(@PathVariable String id) {
+        folderService.deleteFolder(id);
+    }
+
     public record FolderRequest(String path) {
     }
 }

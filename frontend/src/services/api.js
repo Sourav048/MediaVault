@@ -337,6 +337,7 @@ export const searchOnlineMetadata = async (query, type = "all") => {
 };
 export const getAllFolders = async () => (await api.get("/folders", getAdminConfig())).data;
 export const registerFolder = async (path) => (await api.post("/folders", { path }, getAdminConfig())).data;
+export const deleteFolder = async (id) => (await api.delete(`/folders/${id}`, getAdminConfig())).data;
 export const scanVideos = async () => (await api.post("/videos/scan", {}, getAdminConfig())).data;
 export const getPlaybackInfo = async (id) => {
   if (isCloudId(id)) return (await cloudApi.get(`/api/videos/${rawId(id)}/playback`)).data;

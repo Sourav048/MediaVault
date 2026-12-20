@@ -39,6 +39,9 @@ public class VideoScannerService {
     @Value("${mediavault.ffprobe-path:ffprobe}")
     private String ffprobePath;
 
+    @Value("${mediavault.allowed-root:}")
+    private String allowedRoot;
+
     private static final Set<String> VIDEO_EXTENSIONS = Set.of(
             "mp4", "mkv", "avi", "mov", "webm",
             "mpeg", "mpg", "3gp", "wmv", "flv", "m4v"
@@ -92,6 +95,10 @@ public class VideoScannerService {
         List<Path> successfullyScannedRoots = new java.util.ArrayList<>();
         Map<String, Optional<Map<String, Object>>> lookupCache = new HashMap<>();
 
+        Path allowedRootPath = (allowedRoot != null && !allowedRoot.isBlank())
+                ? Path.of(allowedRoot).toAbsolutePath().normalize()
+                : null;
+
         var folders = folderRepository.findAll();
 
         for (var folder : folders) {
@@ -101,6 +108,20 @@ public class VideoScannerService {
                     .normalize();
 
             System.out.println("Scanning folder: " + root);
+
+            if (!java.nio.file.Files.exists(root)) {
+                if (allowedRootPath != null
+                        && java.nio.file.Files.isDirectory(allowedRootPath)
+                        && root.startsWith(allowedRootPath)
+                        && !root.equals(allowedRootPath)) {
+                    System.out.println("Removing deleted registered folder: " + root);
+                    successfullyScannedRoots.add(root);
+                    folderRepository.delete(folder);
+                    continue;
+                }
+                System.err.println("Skipping unavailable folder: " + root);
+                continue;
+            }
 
             if (!java.nio.file.Files.isDirectory(root)
                     || !java.nio.file.Files.isReadable(root)) {
