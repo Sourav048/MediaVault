@@ -6,6 +6,7 @@ import com.mediavault.model.HlsSession;
 import com.mediavault.service.FFmpegService;
 import com.mediavault.service.HlsStreamingService;
 import com.mediavault.service.MediaCompatibilityService;
+import com.mediavault.service.VideoService;
 import com.mediavault.service.VideoStreamingService;
 
 import org.springframework.http.HttpStatus;
@@ -25,17 +26,20 @@ public class PlaybackController {
     private final FFmpegService ffmpegService;
     private final MediaCompatibilityService compatibilityService;
     private final HlsStreamingService hlsStreamingService;
+    private final VideoService videoService;
 
     public PlaybackController(
             VideoStreamingService streamingService,
             FFmpegService ffmpegService,
             MediaCompatibilityService compatibilityService,
-            HlsStreamingService hlsStreamingService) {
+            HlsStreamingService hlsStreamingService,
+            VideoService videoService) {
 
         this.streamingService = streamingService;
         this.ffmpegService = ffmpegService;
         this.compatibilityService = compatibilityService;
         this.hlsStreamingService = hlsStreamingService;
+        this.videoService = videoService;
     }
 
     @GetMapping("/{id}/playback")
@@ -53,6 +57,12 @@ public class PlaybackController {
 
         response.put("videoId", id);
         response.put("compatibility", compatibility);
+
+        videoService.getVideoById(id).ifPresent(v -> {
+            response.put("videoWidth", v.getVideoWidth());
+            response.put("videoHeight", v.getVideoHeight());
+            response.put("durationSeconds", v.getDurationSeconds());
+        });
 
         String action = compatibility.getRecommendedAction();
 

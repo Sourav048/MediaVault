@@ -23,7 +23,12 @@ public class AdminAccessConfig implements WebMvcConfigurer {
                 .addPathPatterns(
                         "/api/folders/**",
                         "/api/ffmpeg/**",
-                        "/api/videos/scan"
+                        "/api/videos/scan",
+                        "/api/videos/storage",
+                        "/api/videos/metadata/**",
+                        "/api/videos/*/update",
+                        "/api/videos/*/progress",
+                        "/api/videos/*/watchlist"
                 );
 
         registry.addInterceptor(new DeleteVideoInterceptor(adminKeyInterceptor))

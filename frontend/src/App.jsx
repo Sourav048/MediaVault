@@ -12,11 +12,12 @@ import {
   getThumbnailUrl,
   getCloudStorageInfo,
   updateCloudStorageQuota,
+  getLocalStorageInfo,
+  updateLocalStorageQuota,
   updateCloudVideoMetadata,
   saveCloudWatchProgress,
   toggleCloudWatchlist,
   searchOnlineMetadata,
-  isCloudId,
 } from "./services/api";
 
 import VideoPlayer from "./pages/VideoPlayer";
@@ -267,7 +268,7 @@ function VideoCard({
 
       {isOwner && (
         <div className="card-owner-actions">
-          {isCloudId(video.id) && onEdit && (
+          {onEdit && (
             <button
               type="button"
               className="edit-video-button"
@@ -1022,6 +1023,13 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   const [quotaInputGb, setQuotaInputGb] = useState("9.31");
   const [savingQuota, setSavingQuota] = useState(false);
 
+  const [localStorageInfo, setLocalStorageInfo] = useState(null);
+  const [localStorageLoading, setLocalStorageLoading] = useState(localMode);
+  const [localStorageError, setLocalStorageError] = useState("");
+  const [editingLocalQuota, setEditingLocalQuota] = useState(false);
+  const [localQuotaInputGb, setLocalQuotaInputGb] = useState("");
+  const [savingLocalQuota, setSavingLocalQuota] = useState(false);
+
   const loadCloudStorage = async () => {
     if (!cloudMode) return;
     setStorageLoading(true);
@@ -1038,6 +1046,27 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
       setStorageError(err.response?.data?.message || "Could not load cloud storage usage.");
     } finally {
       setStorageLoading(false);
+    }
+  };
+
+  const loadLocalStorage = async () => {
+    if (!localMode) return;
+    setLocalStorageLoading(true);
+    setLocalStorageError("");
+    try {
+      const info = await getLocalStorageInfo();
+      setLocalStorageInfo(info);
+      setLocalQuotaInputGb(info.customLimitActive
+        ? String(Number((info.quotaBytes / 1_073_741_824).toFixed(2)))
+        : "");
+    } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Invalid owner key. Please unlock management again.");
+        return;
+      }
+      setLocalStorageError(err.response?.data?.message || "Laptop server is offline or unreachable.");
+    } finally {
+      setLocalStorageLoading(false);
     }
   };
 
@@ -1082,6 +1111,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     }
     if (localMode) {
       setLoading(true);
+      setLocalStorageLoading(true);
       getAllFolders()
         .then((data) => { if (active) setFolders(data); })
         .catch((err) => {
@@ -1094,11 +1124,59 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
         .finally(() => {
           if (active) setLoading(false);
         });
+      getLocalStorageInfo()
+        .then((info) => {
+          if (!active) return;
+          setLocalStorageInfo(info);
+          setLocalQuotaInputGb(info.customLimitActive
+            ? String(Number((info.quotaBytes / 1_073_741_824).toFixed(2)))
+            : "");
+          setLocalStorageError("");
+        })
+        .catch((err) => {
+          if (!active) return;
+          if (err.response?.status === 401) {
+            onAuthError("Invalid owner key. Please unlock management again.");
+            return;
+          }
+          setLocalStorageError(err.response?.data?.message || "Laptop server is offline right now.");
+        })
+        .finally(() => {
+          if (active) setLocalStorageLoading(false);
+        });
     } else {
       setLoading(false);
     }
     return () => { active = false; };
   }, [cloudMode, localMode]);
+
+  const handleSaveLocalQuota = async (e) => {
+    e.preventDefault();
+    const raw = localQuotaInputGb.trim();
+    const parsed = raw === "" ? 0 : Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1_000_000) {
+      setLocalStorageError("Enter a limit in GB (or leave blank / 0 for full drive capacity).");
+      return;
+    }
+    setSavingLocalQuota(true);
+    setLocalStorageError("");
+    try {
+      const updated = await updateLocalStorageQuota(parsed);
+      setLocalStorageInfo(updated);
+      setLocalQuotaInputGb(updated.customLimitActive
+        ? String(Number((updated.quotaBytes / 1_073_741_824).toFixed(2)))
+        : "");
+      setEditingLocalQuota(false);
+    } catch (err) {
+      if (err.response?.status === 401) {
+        onAuthError("Owner key was rejected (401). Please unlock again.");
+        return;
+      }
+      setLocalStorageError(err.response?.data?.message || "Could not update laptop storage limit.");
+    } finally {
+      setSavingLocalQuota(false);
+    }
+  };
 
   const handleSaveQuota = async (e) => {
     e.preventDefault();
@@ -1335,7 +1413,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
     setError("");
     try {
       const result = await scanVideos();
-      await onScanComplete();
+      await Promise.all([onScanComplete(), loadLocalStorage()]);
       setMessage(result || "Library scan completed successfully.");
     } catch (err) {
       setError(err.response?.data?.detail || "Library scanning failed. Check the backend.");
@@ -1352,6 +1430,8 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   );
   const usedPercent = storageInfo ? Math.min(100, Math.max(0, storageInfo.usedPercent || 0)) : 0;
   const barTone = usedPercent >= 95 ? "critical" : usedPercent >= 80 ? "warn" : "ok";
+  const localUsedPercent = localStorageInfo ? Math.min(100, Math.max(0, localStorageInfo.usedPercent || 0)) : 0;
+  const localBarTone = localUsedPercent >= 95 ? "critical" : localUsedPercent >= 80 ? "warn" : "ok";
 
   return (
     <section className="library-manager">
@@ -1463,6 +1543,119 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
                     {formatCloudBytes(storageInfo.remainingBytes)}
                   </strong>
                   <span className="storage-stat-sub">{usedPercent.toFixed(1)}% used</span>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {localMode && (
+        <div className="manager-panel storage-panel">
+          <div className="storage-header">
+            <div>
+              <h3>Laptop Storage</h3>
+              <p className="manager-hint">
+                {localStorageInfo
+                  ? `${localStorageInfo.driveName || "Local Drive"} · ${localStorageInfo.videoCount} video(s) in ${localStorageInfo.rootPath || "MediaVaultLibrary"}`
+                  : "Live storage usage from your laptop backend."}
+              </p>
+            </div>
+            <div className="storage-actions">
+              <button
+                type="button"
+                className="storage-action-btn"
+                onClick={loadLocalStorage}
+                disabled={localStorageLoading || savingLocalQuota}
+              >
+                {localStorageLoading ? "Refreshing..." : "Refresh"}
+              </button>
+              <button
+                type="button"
+                className="storage-action-btn"
+                onClick={() => setEditingLocalQuota((prev) => !prev)}
+                disabled={localStorageLoading || savingLocalQuota}
+              >
+                {editingLocalQuota ? "Cancel" : "Edit Limit"}
+              </button>
+            </div>
+          </div>
+
+          {editingLocalQuota && (
+            <form onSubmit={handleSaveLocalQuota} className="storage-quota-form">
+              <label htmlFor="local-storage-quota-gb">
+                MediaVault laptop limit in GB (leave 0 for full drive):
+              </label>
+              <input
+                id="local-storage-quota-gb"
+                type="number"
+                step="0.5"
+                min="0"
+                placeholder="0 (full drive)"
+                value={localQuotaInputGb}
+                onChange={(e) => setLocalQuotaInputGb(e.target.value)}
+                disabled={savingLocalQuota}
+              />
+              <button type="submit" className="primary-button" disabled={savingLocalQuota}>
+                {savingLocalQuota ? "Saving..." : "Save Limit"}
+              </button>
+            </form>
+          )}
+
+          {localStorageError && <div className="manager-error">{localStorageError}</div>}
+
+          {localStorageLoading && !localStorageInfo ? (
+            <p className="manager-hint">Checking laptop drive storage...</p>
+          ) : localStorageInfo ? (
+            <>
+              <div
+                className="storage-bar-track"
+                role="progressbar"
+                aria-valuenow={Math.round(localUsedPercent)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Laptop storage usage"
+              >
+                <div
+                  className={`storage-bar-fill tone-${localBarTone}`}
+                  style={{ width: `${Math.max(localUsedPercent, localStorageInfo.usedBytes > 0 ? 2 : 0)}%` }}
+                />
+              </div>
+
+              <div className="storage-stats-grid">
+                <div className="storage-stat-box">
+                  <span className="storage-stat-label">
+                    {localStorageInfo.customLimitActive ? "Library Limit" : "Drive Limit"}
+                  </span>
+                  <strong className="storage-stat-value">{formatCloudBytes(localStorageInfo.quotaBytes)}</strong>
+                  <span className="storage-stat-sub">
+                    {localStorageInfo.customLimitActive
+                      ? `Custom cap · ${formatCloudBytes(localStorageInfo.driveTotalBytes)} drive`
+                      : "Full laptop drive capacity"}
+                  </span>
+                </div>
+
+                <div className="storage-stat-box">
+                  <span className="storage-stat-label">
+                    {localStorageInfo.customLimitActive ? "MediaVault Used" : "Drive Used"}
+                  </span>
+                  <strong className="storage-stat-value">{formatCloudBytes(localStorageInfo.usedBytes)}</strong>
+                  <span className="storage-stat-sub">
+                    {localStorageInfo.videoCount} video(s) · {formatCloudBytes(localStorageInfo.videoBytes)} in MediaVault
+                  </span>
+                </div>
+
+                <div className="storage-stat-box">
+                  <span className="storage-stat-label">Storage Left</span>
+                  <strong className={`storage-stat-value tone-${localBarTone}`}>
+                    {formatCloudBytes(localStorageInfo.remainingBytes)}
+                  </strong>
+                  <span className="storage-stat-sub">
+                    {localUsedPercent.toFixed(1)}% used
+                    {localStorageInfo.customLimitActive && localStorageInfo.driveUsableBytes > 0
+                      ? ` · ${formatCloudBytes(localStorageInfo.driveUsableBytes)} free on disk`
+                      : ""}
+                  </span>
                 </div>
               </div>
             </>
@@ -1709,7 +1902,7 @@ function App() {
       curr.map((v) => (v.id === video.id ? { ...v, watchlist: next } : v))
     );
 
-    if (adminKey && isCloudId(video.id)) {
+    if (adminKey) {
       try {
         await toggleCloudWatchlist(video.id, next);
       } catch {
@@ -1723,7 +1916,7 @@ function App() {
     setVideos((curr) =>
       curr.map((v) => (v.id === video.id ? { ...v, watchProgressSeconds: 0, lastWatchedAt: null } : v))
     );
-    if (adminKey && isCloudId(video.id)) {
+    if (adminKey) {
       saveCloudWatchProgress(video.id, 0, video.durationSeconds || 0).catch(() => {});
     }
   };
@@ -2025,7 +2218,8 @@ function App() {
             video={editingVideo}
             onClose={() => setEditingVideo(null)}
             onSaved={(updated) => {
-              setVideos((curr) => curr.map((v) => (v.id === updated.id ? updated : v)));
+              const withBust = { ...updated, _thumbVersion: Date.now() };
+              setVideos((curr) => curr.map((v) => (v.id === withBust.id ? withBust : v)));
             }}
             onAuthError={(msg) => {
               setEditingVideo(null);

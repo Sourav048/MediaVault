@@ -64,13 +64,15 @@ export const getAllVideos = async () => {
 
 export const getThumbnailUrl = (video) => {
   if (!video) return "";
+  const bust = video._thumbVersion ? `?v=${video._thumbVersion}` : "";
   if (isCloudId(video.id) || video.storageType === "CLOUD") {
     if (video.thumbnailUrl) return video.thumbnailUrl;
     const cloudBase = (import.meta.env.VITE_CLOUD_API_URL || "").replace(/\/$/, "");
-    return cloudBase ? `${cloudBase}/api/videos/${rawId(video.id)}/thumbnail` : "";
+    return cloudBase ? `${cloudBase}/api/videos/${rawId(video.id)}/thumbnail${bust}` : "";
   }
+  if (video.thumbnailUrl) return video.thumbnailUrl;
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
-  return `${apiBase}/api/videos/${video.id}/thumbnail`;
+  return `${apiBase}/api/videos/${video.id}/thumbnail${bust}`;
 };
 
 const putChunkToPresignedUrl = (url, blob, contentType, onChunkProgress) =>
@@ -248,10 +250,13 @@ export const getCloudStorageInfo = async () => {
 export const updateCloudStorageQuota = async (quotaGb) => {
   return (await cloudApi.post("/api/videos/storage/quota", { quotaGb }, getAdminConfig())).data;
 };
+export const getLocalStorageInfo = async () => {
+  return (await api.get("/videos/storage", getAdminConfig())).data;
+};
+export const updateLocalStorageQuota = async (quotaGb) => {
+  return (await api.post("/videos/storage/quota", { quotaGb }, getAdminConfig())).data;
+};
 export const updateCloudVideoMetadata = async (id, payload = {}) => {
-  if (!isCloudId(id)) {
-    throw new Error("Editing metadata is supported for cloud videos.");
-  }
   const form = new FormData();
   form.append("title", payload.title || "");
   form.append("description", payload.description || "");
@@ -263,32 +268,54 @@ export const updateCloudVideoMetadata = async (id, payload = {}) => {
   if (payload.posterUrl) form.append("posterUrl", payload.posterUrl);
   if (payload.clearPoster) form.append("clearPoster", "true");
   if (payload.thumbnailFile) form.append("thumbnail", payload.thumbnailFile);
-  return (await cloudApi.post(`/api/videos/${rawId(id)}/update`, form, {
+  if (isCloudId(id)) {
+    return (await cloudApi.post(`/api/videos/${rawId(id)}/update`, form, {
+      ...getAdminConfig(),
+      timeout: 60000,
+    })).data;
+  }
+  return (await api.post(`/videos/${id}/update`, form, {
     ...getAdminConfig(),
     timeout: 60000,
   })).data;
 };
 export const saveCloudWatchProgress = async (id, progressSeconds, durationSeconds = 0) => {
-  if (!isCloudId(id)) return null;
   const key = (localStorage.getItem("mediavault_admin_key") || "").trim();
   if (!key) return null;
-  return (await cloudApi.post(
-    `/api/videos/${rawId(id)}/progress`,
-    { progressSeconds: Math.max(0, Math.floor(progressSeconds || 0)), durationSeconds: Math.max(0, Math.floor(durationSeconds || 0)) },
-    { headers: { "X-MediaVault-Admin-Key": key }, timeout: 10000 }
-  )).data;
+  const payload = {
+    progressSeconds: Math.max(0, Math.floor(progressSeconds || 0)),
+    durationSeconds: Math.max(0, Math.floor(durationSeconds || 0)),
+  };
+  const cfg = { headers: { "X-MediaVault-Admin-Key": key }, timeout: 10000 };
+  if (isCloudId(id)) {
+    return (await cloudApi.post(`/api/videos/${rawId(id)}/progress`, payload, cfg)).data;
+  }
+  return (await api.post(`/videos/${id}/progress`, payload, cfg)).data;
 };
 export const toggleCloudWatchlist = async (id, watchlist) => {
-  if (!isCloudId(id)) return null;
-  return (await cloudApi.post(
-    `/api/videos/${rawId(id)}/watchlist`,
+  if (isCloudId(id)) {
+    return (await cloudApi.post(
+      `/api/videos/${rawId(id)}/watchlist`,
+      { watchlist: Boolean(watchlist) },
+      getAdminConfig()
+    )).data;
+  }
+  return (await api.post(
+    `/videos/${id}/watchlist`,
     { watchlist: Boolean(watchlist) },
     getAdminConfig()
   )).data;
 };
 export const searchOnlineMetadata = async (query, type = "all") => {
   const params = new URLSearchParams({ query: String(query || ""), type: String(type || "all") });
-  return (await cloudApi.get(`/api/videos/metadata/search?${params.toString()}`, getAdminConfig())).data;
+  if (import.meta.env.VITE_CLOUD_API_URL) {
+    try {
+      return (await cloudApi.get(`/api/videos/metadata/search?${params.toString()}`, getAdminConfig())).data;
+    } catch (err) {
+      if (err.response?.status === 401 || !import.meta.env.VITE_API_URL) throw err;
+    }
+  }
+  return (await api.get(`/videos/metadata/search?${params.toString()}`, getAdminConfig())).data;
 };
 export const getAllFolders = async () => (await api.get("/folders", getAdminConfig())).data;
 export const registerFolder = async (path) => (await api.post("/folders", { path }, getAdminConfig())).data;

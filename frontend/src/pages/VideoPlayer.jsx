@@ -1287,7 +1287,7 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
       if (!force && now - lastCloudSyncAtRef.current < 15000) return;
       lastCloudSyncAtRef.current = now;
       onProgressSyncRef.current?.(id, cleanSec, cleanDur);
-      if (isOwnerRef.current && isCloudId(id)) {
+      if (isOwnerRef.current) {
         saveCloudWatchProgress(id, cleanSec, cleanDur).catch(() => {});
       }
     };
