@@ -288,6 +288,12 @@ function UiIcon({ name, size = 18, className = "" }) {
           <path d="M17 5l4 14" />
         </svg>
       );
+    case "menu":
+      return (
+        <svg {...common}>
+          <path d="M4 7h16M4 12h16M4 17h16" />
+        </svg>
+      );
     default:
       return null;
   }
@@ -2347,6 +2353,8 @@ function App() {
   const [loadError, setLoadError] = useState("");
   const [editingVideo, setEditingVideo] = useState(null);
   const [localWatchlist, setLocalWatchlist] = useState(() => readLocalWatchlistIds());
+  const [mobileMenuPath, setMobileMenuPath] = useState(null);
+  const mobileMenuOpen = mobileMenuPath === location.pathname;
 
   const [adminKey, setAdminKey] = useState(
     () => (localStorage.getItem("mediavault_admin_key") || "").trim()
@@ -2355,6 +2363,9 @@ function App() {
 
   useEffect(() => {
     const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setMobileMenuPath(null);
+      }
       if (
         e.key === "/" &&
         !e.ctrlKey &&
@@ -2538,17 +2549,43 @@ function App() {
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <Link to="/" className="logo">
-          <span className="logo-icon">M</span>
-          <span>
-            MediaVault<span className="logo-dot">.</span>
-          </span>
-        </Link>
+      {mobileMenuOpen && (
+        <div
+          className="mobile-nav-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileMenuPath(null)}
+        />
+      )}
+
+      <aside className={`sidebar ${mobileMenuOpen ? "is-mobile-open" : ""}`}>
+        <div className="sidebar-top-row">
+          <Link to="/" className="logo" onClick={() => setMobileMenuPath(null)}>
+            <span className="logo-icon">M</span>
+            <span>
+              MediaVault<span className="logo-dot">.</span>
+            </span>
+          </Link>
+
+          <button
+            type="button"
+            className={`mobile-menu-btn ${mobileMenuOpen ? "is-open" : ""}`}
+            aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="primary-nav"
+            onClick={() =>
+              setMobileMenuPath((curr) =>
+                curr === location.pathname ? null : location.pathname
+              )
+            }
+          >
+            <UiIcon name={mobileMenuOpen ? "close" : "menu"} size={18} />
+            <span>{mobileMenuOpen ? "Close" : "Menu"}</span>
+          </button>
+        </div>
 
         <div className="nav-label">DISCOVER</div>
 
-        <nav>
+        <nav id="primary-nav" onClick={() => setMobileMenuPath(null)}>
           <NavLink to="/" end>
             <UiIcon name="home" size={17} />
             <span>Home</span>
