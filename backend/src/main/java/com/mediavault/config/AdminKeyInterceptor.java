@@ -24,6 +24,10 @@ public class AdminKeyInterceptor implements HandlerInterceptor {
             Object handler
     ) throws Exception {
 
+        if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+            return true;
+        }
+
         String suppliedKey = request.getHeader("X-MediaVault-Admin-Key");
 
         boolean valid = configuredKey != null

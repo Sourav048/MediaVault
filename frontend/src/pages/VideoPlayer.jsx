@@ -2095,7 +2095,8 @@ function VideoPlayer({ videos = [], isOwner = false, onProgressSync }) {
           });
         }
 
-        const baseURL = window.location.origin;
+        const localApiBase = (import.meta.env.VITE_API_URL || window.location.origin).replace(/\/$/, "");
+        const baseURL = isCloudId(id) ? window.location.origin : localApiBase;
 
         if (playback.action === "PLAY_ORIGINAL") {
           const probedWidth = Number(playback.videoWidth || 0);

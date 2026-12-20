@@ -989,7 +989,10 @@ function OwnerAccess({ onUnlock, authError }) {
 }
 
 function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
-  const cloudMode = Boolean(import.meta.env.VITE_CLOUD_API_URL);
+  const cloudBase = (import.meta.env.VITE_CLOUD_API_URL || "").replace(/\/$/, "");
+  const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+  const cloudMode = Boolean(cloudBase);
+  const localMode = Boolean(apiBase) && apiBase !== cloudBase;
   const fileInput = useRef(null);
   const subFileInput = useRef(null);
   const [folders, setFolders] = useState([]);
@@ -1032,7 +1035,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
         onAuthError("Invalid owner key. Please unlock management again.");
         return;
       }
-      setStorageError(err.response?.data?.message || "Could not load Backblaze B2 storage usage.");
+      setStorageError(err.response?.data?.message || "Could not load cloud storage usage.");
     } finally {
       setStorageLoading(false);
     }
@@ -1047,7 +1050,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
       setError(
         err.response?.status === 401
           ? "Invalid owner key. Please unlock management again."
-          : "Unable to load registered folders."
+          : "Laptop server is offline or unreachable. Open your laptop to scan local folders."
       );
     } finally {
       setLoading(false);
@@ -1055,8 +1058,8 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
   };
 
   useEffect(() => {
+    let active = true;
     if (cloudMode) {
-      let active = true;
       setStorageLoading(true);
       getCloudStorageInfo()
         .then((info) => {
@@ -1071,26 +1074,31 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
             onAuthError("Invalid owner key. Please unlock management again.");
             return;
           }
-          setStorageError(err.response?.data?.message || "Could not load Backblaze B2 storage usage.");
+          setStorageError(err.response?.data?.message || "Could not load cloud storage usage.");
         })
         .finally(() => {
           if (active) setStorageLoading(false);
         });
-      return () => { active = false; };
     }
-    let active = true;
-    getAllFolders()
-      .then((data) => { if (active) setFolders(data); })
-      .catch((err) => {
-        if (active) {
-          setError(err.response?.status === 401
-            ? "Invalid owner key. Please unlock management again."
-            : "Unable to load registered folders.");
-        }
-      })
-      .finally(() => { if (active) setLoading(false); });
+    if (localMode) {
+      setLoading(true);
+      getAllFolders()
+        .then((data) => { if (active) setFolders(data); })
+        .catch((err) => {
+          if (active) {
+            setError(err.response?.status === 401
+              ? "Invalid owner key. Please unlock management again."
+              : "Laptop server is offline right now. Open your laptop to scan local folders.");
+          }
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    } else {
+      setLoading(false);
+    }
     return () => { active = false; };
-  }, [cloudMode]);
+  }, [cloudMode, localMode]);
 
   const handleSaveQuota = async (e) => {
     e.preventDefault();
@@ -1587,7 +1595,7 @@ function ManageLibrary({ onScanComplete, onAuthError, onLockOwner }) {
         </form>
       </div>
 
-      {!cloudMode && (
+      {localMode && (
         <>
           <div className="manager-panel">
             <h3>Register a media folder</h3>

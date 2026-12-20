@@ -69,7 +69,8 @@ export const getThumbnailUrl = (video) => {
     const cloudBase = (import.meta.env.VITE_CLOUD_API_URL || "").replace(/\/$/, "");
     return cloudBase ? `${cloudBase}/api/videos/${rawId(video.id)}/thumbnail` : "";
   }
-  return `/api/videos/${video.id}/thumbnail`;
+  const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+  return `${apiBase}/api/videos/${video.id}/thumbnail`;
 };
 
 const putChunkToPresignedUrl = (url, blob, contentType, onChunkProgress) =>
@@ -92,7 +93,7 @@ const putChunkToPresignedUrl = (url, blob, contentType, onChunkProgress) =>
         reject(new Error(`Storage upload failed with HTTP ${xhr.status}`));
       }
     };
-    xhr.onerror = () => reject(new Error("Direct upload to Backblaze B2 failed (network or CORS error)."));
+    xhr.onerror = () => reject(new Error("Direct upload to cloud storage failed (network or CORS error)."));
     xhr.ontimeout = () => reject(new Error("Upload chunk timed out. Please retry."));
     xhr.onabort = () => reject(new Error("Upload cancelled."));
     xhr.send(blob);

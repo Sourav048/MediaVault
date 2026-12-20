@@ -16,7 +16,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 @RestController
-@CrossOrigin(origins = "http://localhost:5173")
 @RequestMapping("/api/hls")
 public class HlsController {
 
