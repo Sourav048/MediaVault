@@ -2718,6 +2718,19 @@ function App() {
 
         {loading ? (
           <div className="loading-skeleton-wrap" role="status" aria-live="polite">
+            <div className={`loading-status-note ${slowWake ? "is-slow" : ""}`}>
+              <span className="loading-status-spinner" aria-hidden="true" />
+              <div className="loading-status-copy">
+                <strong>
+                  {slowWake
+                    ? "Waking up the cloud server..."
+                    : "Loading your personal library..."}
+                </strong>
+                {slowWake && (
+                  <span>This can take up to 60 seconds on a cold start.</span>
+                )}
+              </div>
+            </div>
             <div className="skeleton-hero shimmer" />
             <div className="skeleton-stats">
               <div className="skeleton-stat shimmer" />
@@ -2733,11 +2746,6 @@ function App() {
                 </div>
               ))}
             </div>
-            <p className="loading-status-note">
-              {slowWake
-                ? "Waking up the cloud server — this can take up to 60 seconds on a cold start."
-                : "Loading your personal library..."}
-            </p>
           </div>
         ) : loadError ? (
           <div className="empty-state error-state">

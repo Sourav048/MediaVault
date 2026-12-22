@@ -944,10 +944,58 @@
 }
 
 .loading-status-note {
-  text-align: center;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(168, 85, 247, 0.28);
+  background: rgba(25, 20, 42, 0.78);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+  transition: border-color 0.25s ease, background 0.25s ease;
+}
+
+.loading-status-note.is-slow {
+  border-color: rgba(251, 191, 36, 0.42);
+  background: rgba(69, 44, 15, 0.34);
+}
+
+.loading-status-spinner {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2.5px solid rgba(168, 85, 247, 0.28);
+  border-top-color: #c084fc;
+  animation: mvSpin 0.8s linear infinite;
+}
+
+.loading-status-note.is-slow .loading-status-spinner {
+  border-color: rgba(251, 191, 36, 0.25);
+  border-top-color: #fbbf24;
+}
+
+.loading-status-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.loading-status-copy strong {
+  font-weight: 600;
+  color: #f3e8ff;
+}
+
+.loading-status-note.is-slow .loading-status-copy strong {
+  color: #fde68a;
+}
+
+.loading-status-copy span {
+  font-size: 12px;
   color: var(--text-secondary);
-  font-size: 12.5px;
-  margin: 6px 0 0;
 }
 
 .loading-spinner {
